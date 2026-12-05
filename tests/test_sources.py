@@ -648,6 +648,21 @@ class Telegram(unittest.TestCase):
         self.assertNotIn("team", items[0])
         self.assertEqual(sources.telegram({"skip_groups": ["-100888"]}, NOW)[0], [])   # выключено — как раньше
 
+    def test_all_groups_public_group_owner_never_wrote_is_not_sent(self):
+        """05.12: публичная группа, где владелец не писал (out_last_t 0), при all_groups не идёт в разбор: каждое новое
+        сообщение иначе несло бы всю старую непрочитанную историю. Рабочая (groups) — как раньше."""
+        rows = {"new": [
+            {"chat_id": "-100999", "name": "Публичный чат", "unread": 22, "group": True,
+             "last": "2026-10-10T11:30-03:00", "preview": "", "out_last_t": 0,
+             "messages": [{"id": str(i), "text": f"старое {i}", "type": "chat", "out": False, "t": i, "from": "Кто-то"}
+                          for i in range(1, 19)]}]}
+        sources.run = fake_run(rows)
+        items, boxes, _ = sources.telegram({"all_groups": True}, NOW)
+        self.assertEqual(items, [])
+        self.assertEqual(boxes, set())
+        items, _, _ = sources.telegram({"all_groups": True, "groups": ["Публичный чат"]}, NOW)   # рабочая — целиком
+        self.assertEqual(len(items), 1)
+
     def test_reply_carries_files_and_a_native_reply_to(self):
         # 13.10: ответ с файлами и ответ-цитата на конкретное сообщение; реакция — на выбранное, не на последнее
         calls = []

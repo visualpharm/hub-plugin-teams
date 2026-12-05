@@ -997,6 +997,9 @@ def telegram(cfg, now):
             OUT[f"tg:{cid}"] = max(OUT.get(f"tg:{cid}", 0), r["out_last_t"])
         team = work_group(cfg, cid, r.get("name"), r.get("group"))
         whole = whole_group(cfg, cid, r.get("name"), r.get("group"))
+        if whole and not team and not r.get("out_last_t"):
+            counted()   # 05.12: группа только по all_groups, где владелец не писал — не его беседа, старая история шумела
+            continue
         if whole:
             n = max(n, team_wait(r))
         if not cid or not n:
