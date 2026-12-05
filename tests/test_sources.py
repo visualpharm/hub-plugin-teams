@@ -785,9 +785,11 @@ class Flow(unittest.TestCase):
         self.assertEqual(posts[-1]["id"], "k1")
         newer = dict(item, key="k2", at="2026-10-10T12:00:00Z")
         main.tick(st, [newer], {}, now, put=posts.append)
-        self.assertIn({"kind": "answered", "id": "k1"}, posts)   # прежняя карточка этой переписки устарела
+        # 05.12: новое в переписке обновляет открытую карточку (тот же id, время последнего), а не открывает вторую
+        self.assertNotIn({"kind": "answered", "id": "k1"}, posts)
+        self.assertEqual((posts[-1]["id"], posts[-1]["at"]), ("k1", "2026-10-10T12:00:00Z"))
         main.tick(st, [], {"wa:whatsapp:1@c.us": "2026-10-10T13:00:00Z"}, now, put=posts.append)
-        self.assertIn({"kind": "answered", "id": "k2", "out": "2026-10-10T13:00:00Z"}, posts)   # отвечена; out — время ответа
+        self.assertIn({"kind": "answered", "id": "k1", "out": "2026-10-10T13:00:00Z"}, posts)   # отвечена; out — время ответа
 
     def test_telegram_newer_message_supersedes_the_old_card(self):
         # 16.10 (Interpol): владелец ответил в Telegram, собеседник написал ещё — старый пункт с черновиком
@@ -798,7 +800,9 @@ class Flow(unittest.TestCase):
                 "at": "2026-10-10T10:00:00Z", "link": "", "mention": False, "tier": "B"}
         main.tick(st, [item], {}, NOW, put=posts.append)
         main.tick(st, [dict(item, key="tg:1:111", text="ещё", at="2026-10-10T10:05:00Z")], {}, NOW, put=posts.append)
-        self.assertIn({"kind": "answered", "id": "tg:1:100"}, posts)
+        # 05.12: тот же пункт, не новый: id прежний, текст и время — последнего сообщения
+        self.assertNotIn({"kind": "answered", "id": "tg:1:100"}, posts)
+        self.assertEqual((posts[-1]["id"], posts[-1]["text"]), ("tg:1:100", "ещё"))
 
     def test_older_open_cards_of_one_chat_close_themselves(self):
         posts = []

@@ -646,7 +646,10 @@ def tick(st, items, owner_last, now, put=post, reacted=(), gone=()):
             continue
         if i["key"] in keys:   # сообщение канала с упоминанием находится дважды — берём первое
             continue
-        if i["key"] in seen:
+        alias = (st.get("alias") or {}).get(i["key"])   # 05.12: сообщение влито в уже открытый пункт чата
+        if alias and alias in opened:
+            i = {**i, "key": alias}
+        if i["key"] in seen or alias:
             # 14.10: пункт ушёл без текста, текст дочитали позже — тот же пункт заново (клиенты берут последний пост
             # с этим id)
             # 26.10: и картинку, которую скачали позже (было «📎 … не скачалась» или ссылка) — тоже заново
@@ -674,12 +677,34 @@ def tick(st, items, owner_last, now, put=post, reacted=(), gone=()):
     for i in fresh:
         token = inbox_delivery.observe(st,i)
         i["also"] = also(i, items)
+        merged = None
         if str(i.get("box") or "").startswith(("wa:", "mail:", "tg:")):   # в переписке новое — прежняя карточка устарела
             # (16.10: Telegram — ответил сам, собеседник дописал, старый черновик висел)
-            for k, (box, _) in list(opened.items()):
-                if box == i["box"]:
-                    put({"kind": "answered", "id": k})
-                    del opened[k]
+            # 05.12: но не новым пунктом: пять сообщений подряд были пятью пунктами с текстом, начинающимся со старого.
+            # Открытый пункт этого чата обновляется (тот же id, текст и время последнего), прочие открытые — закрываются.
+            old = [k for k, (box, _) in opened.items() if box == i["box"]]
+            merged = old[0] if old else None
+            for k in old[1:]:
+                put({"kind": "answered", "id": k})
+                del opened[k]
+        if merged and not owner_last.get(i["box"], "") > i["at"] and i["key"] not in reacted:
+            new_key = i["key"]
+            i = {**i, "key": merged}
+            token = inbox_delivery.observe(st, i)
+            st.setdefault("alias", {})[new_key] = merged
+            while len(st["alias"]) > 500:
+                del st["alias"][next(iter(st["alias"]))]
+            publish_msg(put, st, i, False, rules, {'inbox': token} if token else None, now=now.timestamp())
+            texts[merged] = i.get("text") or ""
+            pics[merged] = sorted(str(x.get("id")) for x in i.get("media") or [])
+            if i.get("ref"):
+                st.setdefault("refs", {})[merged] = i["ref"]
+            st.setdefault("seen", []).append(new_key)
+            opened[merged] = [i["box"], i["at"]]
+            continue
+        if merged:
+            put({"kind": "answered", "id": merged})
+            del opened[merged]
         done = (bool(i.get("box")) and owner_last.get(i["box"], "") > i["at"]) or i["key"] in reacted   # уже ответил
         publish_msg(put, st, i, done, rules, {'inbox': token} if token else None, first=True, now=now.timestamp())
         texts[i["key"]] = i.get("text") or ""

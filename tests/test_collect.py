@@ -363,6 +363,25 @@ class Tick(unittest.TestCase):
         self.assertEqual([(p["kind"], p["id"], len(p.get("media") or [])) for p in out],
                          [("msg", "k4", 0), ("msg", "k4", 1)])
 
+    def test_new_message_in_an_open_chat_updates_the_one_item(self):
+        # 05.12: пять сообщений Telegram подряд — было пять пунктов (старые закрывались как answered, у нового текст
+        # начинался со старого). Теперь один пункт: тот же id, текст — последнее, время — последнего.
+        st, out, now = {}, [], datetime(2026, 10, 9, 11, tzinfo=timezone.utc)
+        for n in range(1, 6):
+            it = {**self.item(f"tg:7:{n}", f"2026-10-09T10:0{n}:00Z", box="tg:7"), "src": "telegram", "text": f"msg {n}",
+                  "ref": {"tg": "7"}}
+            main.tick(st, [it], {}, now, out.append)
+            main.tick(st, [it], {}, now, out.append)   # следующий круг сборщика — то же сообщение, дублей нет
+        self.assertEqual({p["id"] for p in out}, {"tg:7:1"})
+        self.assertEqual([p["kind"] for p in out], ["msg"] * 5)
+        self.assertEqual(out[-1]["text"], "msg 5")
+        self.assertEqual(out[-1]["at"], "2026-10-09T10:05:00Z")
+        self.assertFalse(out[-1]["answered"])
+        self.assertEqual(list(st["open"]), ["tg:7:1"])
+        # ответ владельца после последнего закрывает именно его
+        main.tick(st, [], {"tg:7": "2026-10-09T10:09:00Z"}, now, out.append)
+        self.assertEqual((out[-1]["kind"], out[-1]["id"]), ("answered", "tg:7:1"))
+
     def test_already_answered_message_comes_answered_without_second_post(self):
         st, out = {}, []
         main.tick(st, [self.item("k2", "2026-10-09T10:01:00Z")], {"b": "2026-10-09T10:02:00Z"},
