@@ -808,3 +808,69 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 .tm-narrow .tm:not(.tm-flat) .tm-person :is(.tm-text.tm-clamp, .tm-text) { font-size: 15px; line-height: 20px; }
 .tm-empty-detail > .tm-native-icon { width: 48px; height: 48px; }
 .tm-empty-detail h2 { font-size: 17px; line-height: 22px; color: var(--muted-foreground); }
+
+/* The shared reply field on the core with the dictation button (hub.dictate, core 1.16): one bottom row of controls, as in
+   the hub's own field — "+" and the bin on the left, the microphone, Send and its menu on the right. The paperclip is a
+   cell of the row, not laid over Send; the microphone is not a row of its own above the text. */
+.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading:not(.rec) {
+  grid-template-columns: auto auto minmax(0,1fr) auto auto auto; align-items: center;
+  grid-template-areas: "reply reply reply reply reply reply" "pending pending pending pending pending pending" "attach discard entry dictate actions options" "feedback feedback feedback feedback feedback feedback" "error error error error error error";
+}
+.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-expanded-reply:not(.rec) {
+  grid-template-areas: "reply reply reply reply reply reply" "pending pending pending pending pending pending" "entry entry entry entry entry entry" "attach discard . dictate actions options" "feedback feedback feedback feedback feedback feedback" "error error error error error error";
+}
+.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading:has(.tm-signature:not([hidden])):not(.rec) {
+  grid-template-areas: "reply reply reply reply reply reply" "pending pending pending pending pending pending" "entry entry entry entry entry entry" "sig sig sig sig sig sig" "attach discard . dictate actions options" "feedback feedback feedback feedback feedback feedback";
+}
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) > .attach { position: static; grid-area: attach; margin: 0 4px 0 0; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) > .bar > .dictate { grid-area: dictate; margin: 0 4px 0 0; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) > .bar > .send { grid-area: actions; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) .tm-discard { justify-self: start; height: 44px; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) .tm-send-options > summary { margin-bottom: 0; }
+/* the recipient line lies over the field's top padding: above the field's own stacking layer, or the padding reads as an empty band */
+.tm-to-line { z-index: 2; }
+
+/* Inbox options sit in the page bar beside the search (the row of folders is full on a phone); the footer row is
+   left for a core without the page bar and takes no room when empty. */
+.tm-list-foot:not(:has(> :not([hidden]))) { display: none; }
+.view-toolbar > .tm-options { position: relative; flex: none; }
+.view-toolbar > .tm-options > summary { width: 34px; height: 34px; padding: 8px; border-radius: 17px; cursor: pointer; }
+.view-toolbar > .tm-options > summary .icon { width: 18px; height: 18px; }
+.view-toolbar > .tm-options > .tm-options-panel { top: calc(100% + 6px); inset-inline: auto 0; width: 320px; max-width: calc(100vw - 24px); box-sizing: border-box; }
+/* the menu's two items are rows of one look (no fill at rest); an empty block of bulk actions takes no gap */
+.tm-options > .tm-options-panel > .btn.small { justify-content: flex-start; background: transparent; }
+.tm-options > .tm-options-panel > .btn.small:hover { background: var(--muted); }
+.tm-options-panel > .tm-bulk:not(:has(> :not([hidden]))) { display: none; }
+@media (max-width: 760px) {
+  .tm-options > .tm-options-panel > .btn.small { min-height: 44px; height: auto; }
+  /* the segment's 44 px touch zone ends where the first row begins: 6 + 4 below it, the same 6 taken off the panel's top */
+  .tm-options > .tm-options-panel { gap: 4px; padding-top: 6px; }
+  .tm-options > .tm-options-panel > .tm-srcs { margin-block: 6px; }
+  .tm-options-panel .tm-srcs button { position: relative; }
+  .tm-options-panel .tm-srcs button::after { content: ""; position: absolute; inset: -10px 0; }
+  .view-toolbar > .tm-options > summary { width: 44px; height: 44px; padding: 11px; border-radius: 22px; }
+  .view-toolbar > .tm-options > summary .icon { width: 22px; height: 22px; }
+  .view-toolbar > .tm-options > .tm-options-panel { position: fixed; top: 52px; inset-inline: 8px; width: auto; max-width: none; }
+}
+
+/* The way back on a phone — the look of the feed's back button in the core's Clean theme: a 36 box with radius 8 at the
+   start of the page bar, the feed's chevron (next-page, 20, mirrored), a 44 touch area. One button for the page: it closes
+   the open conversation, from the list it leaves the page. */
+.view-toolbar > .tm-page-back { display: none; }
+@media (max-width: 760px) {
+  .view-toolbar:has(> .tm-page-back) { flex: 1 1 auto; }
+  .view-toolbar > .tm-page-back { position: relative; display: grid; place-items: center; flex: none; order: -1; width: 36px; min-width: 0; height: 36px; min-height: 0;
+    align-self: center; margin: 0 auto 0 -20px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); }
+  .view-toolbar > .tm-page-back::after { content: ""; position: absolute; inset: -4px; }
+  .view-toolbar > .tm-page-back:active { background: var(--muted); }
+  .view-toolbar > .tm-page-back > .tm-native-icon { width: 20px; height: 20px; transform: scaleX(-1); }
+  [dir="rtl"] .view-toolbar > .tm-page-back { margin: 0 -20px 0 auto; }
+  [dir="rtl"] .view-toolbar > .tm-page-back > .tm-native-icon { transform: none; }
+  :root:has(.view-toolbar > .tm-page-back) .tm-narrow .tm-close-conversation { display: none; }
+}
+.tm-icon-next-page { --tm-icon: url("icons/next-page.svg"); }
+
+/* Wide screen: the page bar is as high as the feed's header (56), so the columns start on one line. */
+@media (min-width: 761px) {
+  .topbar:has(> .view-toolbar > :is(.tm-quick-trigger, .tm-conversation-search)) { box-sizing: border-box; min-height: 56px; }
+}

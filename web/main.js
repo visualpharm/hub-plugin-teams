@@ -2894,6 +2894,15 @@ function syncQuickButtons() {
 // ⚡ and the conversation search live in the page toolbar when the core offers one (viewToolbar); otherwise in the thread head / list.
 let toolbarRoot = null;
 const toolbarReady = () => nativeFooter() && hub?.capabilities?.viewToolbar === 1 && !!toolbarRoot;
+// The phone's way back, in the page bar (the look of the feed's back button): it closes the open conversation; from the
+// list it leaves the page. Hidden by CSS on a wide screen, where both columns are visible.
+function backButton() {
+  const back = button('', 'quiet tm-page-back', () => {
+    if (dmPerson && ui?.root.classList.contains('tm-narrow')) { autoOpen = false; dmPerson = null; paint(); }
+    else location.hash = '#/';
+  }, T('Назад', 'Back', 'Atrás'));
+  back.append(nativeIcon('next-page')); return back;
+}
 function quickButton() {
   const quick=button('','quiet tm-quick-trigger',quickSend,T('Сообщение хабу','Message Hub'));
   quick.append(nativeIcon('quick'));syncQuickButton(quick);return quick;
@@ -2911,6 +2920,9 @@ function placeSearch() {
   else if (ui.search.parentNode === toolbarRoot) ui.listPane.insertBefore(ui.search, ui.list);
   if (compact) { if (ui.searchToggle.parentNode !== toolbarRoot) toolbarRoot.insertBefore(ui.searchToggle, ui.search); }
   else if (ui.searchToggle.parentNode === toolbarRoot) ui.foot.prepend(ui.searchToggle);
+  // Inbox options: in the page bar before the search, not a row of their own under the list
+  if (inBar) { if (ui.options.parentNode !== toolbarRoot) toolbarRoot.insertBefore(ui.options, compact ? ui.searchToggle : ui.search); }
+  else if (ui.options.parentNode === toolbarRoot) ui.foot.append(ui.options);
   if (inBar && !compact) searchOpen = false;   // на широком поле всегда видно — «открыто» нужно только телефону
   const open = !!(searchQuery || searchOpen);
   ui.searchToggle.hidden = inBar && !compact || compact && open;
@@ -3523,7 +3535,7 @@ function build(root) {
   wrap.append(listPane, detail, emptyDetail, undo);
   wrap.addEventListener("input", () => { if (undoStrip) paintUndo(); });   // a growing reply field keeps the strip above it
   root.replaceChildren(wrap);
-  ui = { undo, listPane, foot, search, searchToggle, root, resize, wrap, detail, emptyDetail, list: listNode, tabs, sort, srcs, bulk, alerts, pick, panel: panelNode, prompt, promptFeedback, clearSearch };
+  ui = { undo, listPane, foot, options, search, searchToggle, root, resize, wrap, detail, emptyDetail, list: listNode, tabs, sort, srcs, bulk, alerts, pick, panel: panelNode, prompt, promptFeedback, clearSearch };
 }
 
 // пункт в боковой панели — значок как был (владелец 09.10: «в панели слева остался текущий», логотип Teams —
@@ -3544,6 +3556,7 @@ function registerView() {
     toolbar(root) {
       toolbarRoot = root;
       if (hub.input && !root.querySelector(":scope > .tm-quick-trigger")) root.prepend(quickButton());
+      if (!root.querySelector(":scope > .tm-page-back")) root.prepend(backButton());
       syncQuickButtons();
       placeSearch();
     },
@@ -3650,7 +3663,8 @@ export default function register(h) {
   // Cmd/Ctrl+Z — the strip's Undo, as in the native lists; inside a text field it stays the field's own undo
   document.addEventListener("keydown",e=>{if((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==="z" && undoStrip && location.hash.startsWith("#/x/inbox") && !document.querySelector("dialog[open]") && !e.target.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])")){e.preventDefault();undoArchive();}});
   window.addEventListener("resize", paintUndo);
-  document.addEventListener("pointerdown",e=>{for(const menu of ui?.root.querySelectorAll('.tm-sort[open],.tm-options[open],.tm-editor-options[open],.tm-conversation-options[open],.tm-send-options[open],.tm-handoff[open]')||[])if(!menu.contains(e.target))menu.open=false;});
+  document.addEventListener("pointerdown",e=>{for(const menu of ui?.root.querySelectorAll('.tm-sort[open],.tm-options[open],.tm-editor-options[open],.tm-conversation-options[open],.tm-send-options[open],.tm-handoff[open]')||[])if(!menu.contains(e.target))menu.open=false;
+    if(ui?.options?.open&&!ui.options.contains(e.target))ui.options.open=false;});   // in the page bar it is outside ui.root
   window.addEventListener("resize", fitOpenHandoffs); window.visualViewport?.addEventListener("resize", fitOpenHandoffs);
   if (location.hash === "#/x/teams") location.hash = "#/x/inbox";   // прежний адрес вкладки
   hub.addStyle("web/teams.css");

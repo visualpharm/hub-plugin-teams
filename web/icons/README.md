@@ -25,3 +25,5 @@ Check is the unchanged native icon-check asset (hub-ios Resources/Assets.xcasset
 Inbox, sent, archive and sort carry the native cropped viewBox (hub-ios Resources, the same glyphs): the frame is the icon size and the visible glyph fills 78–94% of it, as in kit/icons.md. In the folder bar they sit in an 18px frame on phone and desktop, inside the 32px capsule and the 44px target.
 
 Ignore is the Icons8 SF Regular «invisible» (crossed eye) glyph, id PWKe0BAu1upx, the same metaphor as the iPhone item «Don't Show This Sender» (eye.slash); unchanged file, rendered via a CSS mask in the conversation menu.
+
+Next-page is the chevron of the feed's back button in the core Clean look, the very file (core modules/web/static/clean/next-page.svg): the phone way back of Inbox in the top bar, a 20px mask mirrored in a 36px box with a 44px target — the same control as in the feed, To-do and Space.
