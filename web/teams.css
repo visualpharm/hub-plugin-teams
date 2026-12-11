@@ -725,7 +725,7 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 .tm-web1 .tm-shared-compose form.composer.has-leading:not(.rec):not(.tm-expanded-reply) > .bar { flex-wrap: nowrap; align-self: center; }
 .tm-web1 .tm-shared-compose form.composer.has-leading:not(.rec):not(.tm-expanded-reply) > .bar > .spacer { display: none; }
 /* круглые кнопки шапки на телефоне — с промежутком 8, как ‹ › на столе */
-.view-toolbar > .tm-quick-trigger + .tm-search-toggle { margin-left: 8px; }
+.view-toolbar > .tm-quick-trigger + :is(.tm-search-toggle, .tm-options), .view-toolbar > .tm-options + .tm-search-toggle { margin-left: 8px; }
 
 /* «Хаб пишет черновик… 0:12»: тихая строка с бегущими секундами, без красного. */
 .tm-drafting { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; color: var(--foreground); font-size: var(--text-base); }
@@ -812,21 +812,23 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 /* The shared reply field on the core with the dictation button (hub.dictate, core 1.16): one bottom row of controls, as in
    the hub's own field — "+" and the bin on the left, the microphone, Send and its menu on the right. The paperclip is a
    cell of the row, not laid over Send; the microphone is not a row of its own above the text. */
-.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading:not(.rec) {
+.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading:has(> .bar > .dictate):not(.rec) {
   grid-template-columns: auto auto minmax(0,1fr) auto auto auto; align-items: center;
   grid-template-areas: "reply reply reply reply reply reply" "pending pending pending pending pending pending" "attach discard entry dictate actions options" "feedback feedback feedback feedback feedback feedback" "error error error error error error";
 }
-.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-expanded-reply:not(.rec) {
+.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-expanded-reply:has(> .bar > .dictate):not(.rec) {
   grid-template-areas: "reply reply reply reply reply reply" "pending pending pending pending pending pending" "entry entry entry entry entry entry" "attach discard . dictate actions options" "feedback feedback feedback feedback feedback feedback" "error error error error error error";
 }
-.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading:has(.tm-signature:not([hidden])):not(.rec) {
+.tm-container .tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading.tm-core-leading:has(.tm-signature:not([hidden])):has(> .bar > .dictate):not(.rec) {
   grid-template-areas: "reply reply reply reply reply reply" "pending pending pending pending pending pending" "entry entry entry entry entry entry" "sig sig sig sig sig sig" "attach discard . dictate actions options" "feedback feedback feedback feedback feedback feedback";
 }
-.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) > .attach { position: static; grid-area: attach; margin: 0 4px 0 0; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:has(> .bar > .dictate):not(.rec) > .attach { position: static; grid-area: attach; margin: 0 4px 0 0; }
 .tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) > .bar > .dictate { grid-area: dictate; margin: 0 4px 0 0; }
-.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) > .bar > .send { grid-area: actions; }
-.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) .tm-discard { justify-self: start; height: 44px; }
-.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:not(.rec) .tm-send-options > summary { margin-bottom: 0; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:has(> .bar > .dictate):not(.rec) > .bar > .send { grid-area: actions; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:has(> .bar > .dictate):not(.rec) .tm-discard { justify-self: start; height: 44px; }
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading:has(> .bar > .dictate):not(.rec) .tm-send-options > summary { margin-bottom: 0; }
+/* the paperclip is a cell of its own: the text keeps no room for it on its right (the core leaves 36 for the one laid over the field) */
+.tm-shared-compose .tm-to-field > form.composer.tm-core-leading.tm-core-leading:has(> .bar > .dictate):not(.rec) > .prompt { padding-right: 0; }
 /* the recipient line lies over the field's top padding: above the field's own stacking layer, or the padding reads as an empty band */
 .tm-to-line { z-index: 2; }
 
@@ -858,15 +860,16 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
    the open conversation, from the list it leaves the page. */
 .view-toolbar > .tm-page-back { display: none; }
 @media (max-width: 760px) {
-  .view-toolbar:has(> .tm-page-back) { flex: 1 1 auto; }
-  .view-toolbar > .tm-page-back { position: relative; display: grid; place-items: center; flex: none; order: -1; width: 36px; min-width: 0; height: 36px; min-height: 0;
+  /* Clean only: the plain core hides the page bar over an open narrow conversation and keeps the title before the toolbar */
+  html.th-clean .view-toolbar:has(> .tm-page-back) { flex: 1 1 auto; }
+  html.th-clean .view-toolbar > .tm-page-back { position: relative; display: grid; place-items: center; flex: none; order: -1; width: 36px; min-width: 0; height: 36px; min-height: 0;
     align-self: center; margin: 0 auto 0 -20px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); }
   .view-toolbar > .tm-page-back::after { content: ""; position: absolute; inset: -4px; }
   .view-toolbar > .tm-page-back:active { background: var(--muted); }
   .view-toolbar > .tm-page-back > .tm-native-icon { width: 20px; height: 20px; transform: scaleX(-1); }
   [dir="rtl"] .view-toolbar > .tm-page-back { margin: 0 -20px 0 auto; }
   [dir="rtl"] .view-toolbar > .tm-page-back > .tm-native-icon { transform: none; }
-  :root:has(.view-toolbar > .tm-page-back) .tm-narrow .tm-close-conversation { display: none; }
+  html.th-clean:has(.view-toolbar > .tm-page-back) .tm-narrow .tm-close-conversation { display: none; }
 }
 .tm-icon-next-page { --tm-icon: url("icons/next-page.svg"); }
 

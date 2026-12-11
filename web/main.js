@@ -1222,9 +1222,10 @@ function paintUndo() {
   const pane = ui.listPane.checkVisibility() ? ui.listPane : ui.detail;
   const box = pane.getBoundingClientRect();
   // In the conversation the strip sits above its row of actions, so «Убрать» on the next one stays reachable.
-  const tops = pane === ui.listPane ? [ui.foot.getBoundingClientRect().top]
-    : [...ui.detail.querySelectorAll(".tm-thread > .tm-acts, .tm-thread > .tm-reactions, .tm-shared-compose, .tm-compose")]
-      .map((e) => e.getBoundingClientRect()).filter((r) => r.height > 0).map((r) => r.top);
+  // The list's footer is not drawn when its controls moved to the page bar: then the strip sits at the bottom of the list
+  const tops = (pane === ui.listPane ? [ui.foot]
+    : [...ui.detail.querySelectorAll(".tm-thread > .tm-acts, .tm-thread > .tm-reactions, .tm-shared-compose, .tm-compose")])
+    .map((e) => e.getBoundingClientRect()).filter((r) => r.height > 0).map((r) => r.top);
   // A low pane (phone on its side, a grown reply field) keeps the strip inside it, over the history, not above the header
   const floor = Math.max(tops.length ? Math.min(...tops) : box.bottom, box.top + (strip.offsetHeight || 48) + 16);
   strip.style.left = `${box.left - host.left + 8}px`;
@@ -2096,8 +2097,8 @@ function replyLayout(st) {
     measure.font=`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     // Measure against the compact row, independent of the expanded entry width.
     // This keeps wrapping stable when expanding gives the text more room.
-    const controls=[form.querySelector('.tm-discard'),form.querySelector(':scope > .attach'),form.querySelector('.tm-send-options > summary')];
-    const reserved=(form.querySelector('button.send')?.getBoundingClientRect().width || 44)+controls.reduce((n,b)=>n+(b?.checkVisibility()?b.getBoundingClientRect().width:0),0);
+    const controls=[form.querySelector('.tm-discard'),form.querySelector(':scope > .attach'),form.querySelector('.tm-send-options > summary'),form.querySelector(':scope > .bar > .dictate')];
+    const reserved=(form.querySelector('button.send')?.getBoundingClientRect().width || 44)+controls.reduce((n,b)=>{if(!b?.checkVisibility())return n;const s=getComputedStyle(b);return n+b.getBoundingClientRect().width+(parseFloat(s.marginLeft)||0)+(parseFloat(s.marginRight)||0);},0);
     const available=form.clientWidth-parseFloat(frame.paddingLeft)-parseFloat(frame.paddingRight)-reserved;
     const expanded=!!field.value && (field.value.includes('\n') || measure.measureText(field.value).width>available);
     form.classList.toggle('tm-expanded-reply',expanded);
