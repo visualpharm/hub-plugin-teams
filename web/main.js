@@ -2097,8 +2097,11 @@ function replyLayout(st) {
     measure.font=`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     // Measure against the compact row, independent of the expanded entry width.
     // This keeps wrapping stable when expanding gives the text more room.
-    const controls=[form.querySelector('.tm-discard'),form.querySelector(':scope > .attach'),form.querySelector('.tm-send-options > summary'),form.querySelector(':scope > .bar > .dictate')];
-    const reserved=(form.querySelector('button.send')?.getBoundingClientRect().width || 44)+controls.reduce((n,b)=>{if(!b?.checkVisibility())return n;const s=getComputedStyle(b);return n+b.getBoundingClientRect().width+(parseFloat(s.marginLeft)||0)+(parseFloat(s.marginRight)||0);},0);
+    // On the core with the microphone the paperclip and the microphone are cells of the same row, each with a 4 px gap (teams.css).
+    const row=form.classList.contains('tm-core-leading')?form.querySelector(':scope > .bar > .dictate'):null;
+    const controls=[form.querySelector('.tm-discard'),form.querySelector(':scope > .attach'),form.querySelector('.tm-send-options > summary'),row];
+    const gap=b=>row&&(b===row||b.matches('.attach'))?4:0;
+    const reserved=(form.querySelector('button.send')?.getBoundingClientRect().width || 44)+controls.reduce((n,b)=>b?.checkVisibility()?n+b.getBoundingClientRect().width+gap(b):n,0);
     const available=form.clientWidth-parseFloat(frame.paddingLeft)-parseFloat(frame.paddingRight)-reserved;
     const expanded=!!field.value && (field.value.includes('\n') || measure.measureText(field.value).width>available);
     form.classList.toggle('tm-expanded-reply',expanded);

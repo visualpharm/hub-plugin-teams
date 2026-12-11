@@ -725,7 +725,10 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 .tm-web1 .tm-shared-compose form.composer.has-leading:not(.rec):not(.tm-expanded-reply) > .bar { flex-wrap: nowrap; align-self: center; }
 .tm-web1 .tm-shared-compose form.composer.has-leading:not(.rec):not(.tm-expanded-reply) > .bar > .spacer { display: none; }
 /* круглые кнопки шапки на телефоне — с промежутком 8, как ‹ › на столе */
-.view-toolbar > .tm-quick-trigger + :is(.tm-search-toggle, .tm-options), .view-toolbar > .tm-options + .tm-search-toggle { margin-left: 8px; }
+.view-toolbar > .tm-quick-trigger + .tm-search-toggle { margin-left: 8px; }
+@media (max-width: 760px) {
+  .view-toolbar > .tm-quick-trigger + .tm-options, .view-toolbar > .tm-options + .tm-search-toggle { margin-left: 8px; }
+}
 
 /* «Хаб пишет черновик… 0:12»: тихая строка с бегущими секундами, без красного. */
 .tm-drafting { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; color: var(--foreground); font-size: var(--text-base); }
@@ -863,11 +866,10 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
   /* Clean only: the plain core hides the page bar over an open narrow conversation and keeps the title before the toolbar */
   html.th-clean .view-toolbar:has(> .tm-page-back) { flex: 1 1 auto; }
   html.th-clean .view-toolbar > .tm-page-back { position: relative; display: grid; place-items: center; flex: none; order: -1; width: 36px; min-width: 0; height: 36px; min-height: 0;
-    align-self: center; margin: 0 auto 0 -20px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); }
+    align-self: center; margin: 0; margin-inline: -20px auto; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); }
   .view-toolbar > .tm-page-back::after { content: ""; position: absolute; inset: -4px; }
   .view-toolbar > .tm-page-back:active { background: var(--muted); }
   .view-toolbar > .tm-page-back > .tm-native-icon { width: 20px; height: 20px; transform: scaleX(-1); }
-  [dir="rtl"] .view-toolbar > .tm-page-back { margin: 0 -20px 0 auto; }
   [dir="rtl"] .view-toolbar > .tm-page-back > .tm-native-icon { transform: none; }
   html.th-clean:has(.view-toolbar > .tm-page-back) .tm-narrow .tm-close-conversation { display: none; }
 }
