@@ -687,7 +687,11 @@ def tick(st, items, owner_last, now, put=post, reacted=(), gone=()):
             for k in old[1:]:
                 put({"kind": "answered", "id": k})
                 del opened[k]
-        if merged and not owner_last.get(i["box"], "") > i["at"] and i["key"] not in reacted:
+        # 21.12: владелец ответил на открытое, а собеседник дописал раньше круга сборщика — прежний пункт отвечен,
+        # новое сообщение идёт своим пунктом: влитое в отвеченный оставалось с его старым разбором и черновиком
+        replied = owner_last.get(i.get("box") or "", "")
+        replied = replied if merged and replied > opened[merged][1] else ""
+        if merged and not replied and i["key"] not in reacted:
             new_key = i["key"]
             i = {**i, "key": merged}
             token = inbox_delivery.observe(st, i)
@@ -703,7 +707,7 @@ def tick(st, items, owner_last, now, put=post, reacted=(), gone=()):
             opened[merged] = [i["box"], i["at"]]
             continue
         if merged:
-            put({"kind": "answered", "id": merged})
+            put({"kind": "answered", "id": merged, **({"out": replied} if replied else {})})
             del opened[merged]
         done = (bool(i.get("box")) and owner_last.get(i["box"], "") > i["at"]) or i["key"] in reacted   # уже ответил
         publish_msg(put, st, i, done, rules, {'inbox': token} if token else None, first=True, now=now.timestamp())

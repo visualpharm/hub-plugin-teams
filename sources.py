@@ -1058,7 +1058,9 @@ def tg_gone(cmd, boxes):
     """26.10: собеседник удалил ждущее сообщение — в Telegram оно пропадает целиком, непрочитанное снимается,
     и чат уходит из `tgnew new`; пункт висел бы, пока владелец не ответит. Открытый пункт, чей чат больше не ждёт:
     его сообщения нет (`tgnew gone`) и после ответа владельца не осталось ни одного входящего — пункт в GONE. Осталось
-    что-то — пункт не трогаем. Раз в WA_READ_AGAIN на пункт: каждый вызов — вход в Telegram."""
+    что-то — пункт не трогаем. Раз в WA_READ_AGAIN на пункт: каждый вызов — вход в Telegram.
+    21.12: чат, где последнее слово за владельцем, `tgnew new` не отдаёт — его ответ сборщик не видел, и пункт висел.
+    Сообщение на месте и среди ждущих ответа его нет — время исходящего берём из переписки в OUT (закроет tick)."""
     for k, (box, _at) in list(OPEN.items()):
         if not str(box).startswith("tg:") or box in boxes or not k.startswith(box + ":"):
             continue
@@ -1070,8 +1072,18 @@ def tg_gone(cmd, boxes):
             got = json.loads(run([cmd, "gone", box[3:], mark], timeout=60) or "{}")
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
-        if mark in (got.get("missing") or []) and not got.get("waiting"):
-            GONE.add(k)
+        waiting = got.get("waiting") or []
+        if mark in (got.get("missing") or []):
+            if not waiting:
+                GONE.add(k)
+        elif "waiting" in got and mark not in waiting:   # после сообщения есть исходящее владельца
+            try:
+                data = json.loads(run([cmd, "thread", box[3:], "--json", "--limit", "30"], timeout=60) or "{}")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            sent = [float(m.get("t") or 0) for m in data.get("messages") or [] if m.get("out") is True]
+            if sent:
+                OUT[box] = max(OUT.get(box, 0), max(sent))
     for k in [k for k in _TG_GONE if k not in OPEN]:
         del _TG_GONE[k]
 

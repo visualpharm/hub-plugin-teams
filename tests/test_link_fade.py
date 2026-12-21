@@ -1,6 +1,7 @@
 """link-fade, шаг 2 (28.10): ответ владельца в WhatsApp/Telegram/почте закрывает открытую запись `open` и шлёт `answered`
 с отметкой исходящего (`out`) — по ней proactivity гасит соседей; снятый «Не показывать» собеседник не держит `open`.
 Ключи нейтральные. Без сети: подставные источники."""
+import json
 import os
 import sys
 import unittest
@@ -126,6 +127,67 @@ class LinkFade(unittest.TestCase):
             sources.run = real
         self.tick()
         self.assertIn(KEY, self.st["open"])
+
+
+class TelegramAnswered(unittest.TestCase):
+    """21.12: ответ владельца в Telegram не закрывал пункт: чат с последним исходящим `tgnew new` не отдаёт, а дописанное
+    собеседником до круга сборщика вливалось в уже отвеченный пункт."""
+    BOX, KEY = "tg:-500", "tg:-500:12"
+    tick, answered = LinkFade.tick, LinkFade.answered
+
+    def setUp(self):
+        sources.OUT.clear()
+        self.out = []
+        self.st = {"open": {self.KEY: [self.BOX, "2026-10-27T20:48:00Z"]}, "seen": [self.KEY], "who": {}}
+        self.saved = sources.run, sources.OPEN
+        sources._TG_GONE.clear()
+        sources.GONE.clear()
+        self.calls = []
+
+    def tearDown(self):
+        sources.run, sources.OPEN = self.saved
+        sources._TG_GONE.clear()
+        sources.GONE.clear()
+        sources.OUT.clear()
+
+    def round(self, waiting, messages):
+        def run(cmd, timeout=90):
+            self.calls.append(cmd[1])
+            return json.dumps({"new": [], "gone": {"missing": [], "waiting": waiting},
+                               "thread": {"messages": messages}}[cmd[1]])
+        sources.run, sources.OPEN = run, dict(self.st["open"])
+        sources.telegram({}, NOW)
+        self.tick()
+
+    def test_a_reply_in_a_chat_that_left_the_listing_closes_the_item(self):
+        self.round([], [{"out": False, "t": T_IN}, {"out": True, "t": T_OUT}])
+        self.assertEqual(self.st["open"], {})
+        self.assertEqual(self.answered(), [{"kind": "answered", "id": self.KEY, "out": "2026-10-27T21:33:00Z"}])
+
+    def test_a_chat_only_read_stays_open_and_its_thread_is_not_fetched(self):
+        self.round(["12"], [{"out": True, "t": T_IN - 900}, {"out": False, "t": T_IN}])
+        self.assertIn(self.KEY, self.st["open"])
+        self.assertNotIn("thread", self.calls)
+
+    def test_a_message_merged_after_the_reply_keeps_the_item_open(self):
+        self.st["open"][self.KEY][1] = "2026-10-27T21:40:00Z"   # в пункт уже влито новое, написанное после ответа
+        self.round(["15"], [{"out": True, "t": T_OUT}, {"out": False, "t": T_OUT + 420}])
+        self.assertIn(self.KEY, self.st["open"])
+        self.assertEqual(self.answered(), [])
+
+    def test_a_new_message_after_the_reply_closes_the_old_item_and_opens_its_own(self):
+        sources.OUT[self.BOX] = T_OUT
+        self.tick([item(self.BOX + ":15", self.BOX, at="2026-10-27T21:34:00Z", src="telegram", text="ещё вопрос")])
+        self.assertEqual(self.answered(), [{"kind": "answered", "id": self.KEY, "out": "2026-10-27T21:33:00Z"}])
+        self.assertEqual(self.st["open"], {self.BOX + ":15": [self.BOX, "2026-10-27T21:34:00Z"]})
+        (post,) = [p for p in self.out if p.get("kind") == "msg"]
+        self.assertEqual((post["id"], post["answered"]), (self.BOX + ":15", False))
+
+    def test_messages_in_a_row_without_a_reply_stay_one_item(self):
+        sources.OUT[self.BOX] = T_IN - 600
+        self.tick([item(self.BOX + ":15", self.BOX, at="2026-10-27T21:34:00Z", src="telegram", text="ещё вопрос")])
+        self.assertEqual(self.answered(), [])
+        self.assertEqual(self.st["open"], {self.KEY: [self.BOX, "2026-10-27T21:34:00Z"]})
 
 
 if __name__ == "__main__":
