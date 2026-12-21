@@ -20,12 +20,12 @@ const cases={
       'No puedo leer Teams: timed out. Los mensajes nuevos no llegan. Quizás venció el inicio de sesión de ms365.'],
 };
 for (const [lang,[gone,down,teams]] of Object.entries(cases)) {
-  uiText.bindHub({snapshot:()=>({owner:{lang}})});
+  uiText.bindHub({lang});
   assert.deepEqual(sourceAlert('email',lost,names),{text:gone,reconnect:true},lang+': a lost sign-in');
   assert.deepEqual(sourceAlert('email',net,names),{text:down,reconnect:false},lang+': a network failure on the token address is no lost sign-in');
   assert.deepEqual(sourceAlert('teams','timed out https://status.example.com/x',names),{text:teams,reconnect:false},lang+': other failures drop the URL');
 }
-uiText.bindHub({snapshot:()=>({owner:{lang:'en'}})});
+uiText.bindHub({lang:'en'});
 assert.equal(sourceAlert('teams','HTTP 401 Unauthorized',names).text,'Teams disconnected — new messages are not coming in.');
 assert.equal(sourceAlert('teams','Not logged in. Run m365 login',names).reconnect,true,'an ms365 sign-in that ran out');
 assert.equal(sourceAlert('teams','GET https://graph.microsoft.com/v1.0/chats/401/messages: timeout',names).reconnect,false,'a 401 inside a URL is no sign-in');
