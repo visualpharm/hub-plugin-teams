@@ -216,11 +216,12 @@ async function retainReply(m,q,{validate,retryOf,onRetained}={}) {
   if(typeof navigator!=="undefined" && navigator.locks)return await navigator.locks.request(pendingReplyKey(m),persist);
   return persist();
 }
-// The journal keeps the order the owner pressed in: the next request leaves this page after the previous one arrived.
+// The journal keeps the order the owner pressed in: the next request (a reply, its editor's hold) leaves this page after
+// the previous one arrived.
 const posting=new Map();
 function postReply(m,q) {
   const key=pendingReplyKey(m),previous=posting.get(key);
-  const run=previous ? previous.then(()=>mark("send",q)) : mark("send",q);
+  const run=previous ? previous.then(()=>mark(q.kind,q)) : mark(q.kind,q);
   const settled=run.catch(()=>{});posting.set(key,settled);
   settled.then(()=>{if(posting.get(key)===settled)posting.delete(key);});
   return run;
@@ -2079,7 +2080,7 @@ async function confirmEditor(m, st, action = "hold") {
     st.state.observe(current);
     const q = st.state.hold(requestId(), current.inbox, action);
     st.closing = action === "release";
-    if (!(await mark(q.kind, q)) && !st.state.queued()) st.error = "Could not reach the Inbox service. Your draft is retained.";
+    if (!(await postReply(current, q)) && !st.state.queued()) st.error = "Could not reach the Inbox service. Your draft is retained.";
   } catch (e) { st.error = e.message; }
   paint();
 }
