@@ -45,6 +45,14 @@ class StaleResend(unittest.TestCase):
         out, calls, _ = self.run_send(st, [q2], {'id':'external-4'})
         self.assertEqual(calls, [])
 
+    def test_the_resend_goes_although_its_own_hold_was_confirmed_first(self):
+        st, q1, blocked = self.stale()
+        delivery.control(st, {'id':'a', 'rid':'h2', 'inbox':blocked['inbox'], 'action':'hold', 'editor':'web-a'})
+        q2 = {**q1, 'rid':'second', 'replaces':'first', 'inbox':blocked['inbox']}
+        out, calls, _ = self.run_send(st, [q2, {**q2, 'rid':'third'}], {'id':'external-2'})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([p['kind'] for p in out if p.get('rid') == 'second'][:1], ['sent'])
+
     def test_only_a_stale_refusal_of_the_same_item_can_be_replaced_and_only_once(self):
         st, q1, blocked = self.stale()
         fresh = blocked['inbox']
@@ -62,7 +70,8 @@ class StaleResend(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn('replace', out[-1]['error'])
         # A replacement refused as stale again is not replaced a second time (one automatic resend).
-        delivery.control(st, {'id':'a', 'rid':'h2', 'inbox':fresh, 'action':'hold', 'editor':'web-a'})
+        for action in ('hold', 'release'):
+            delivery.control(st, {'id':'a', 'rid':action+'2', 'inbox':delivery.context(st, 'a'), 'action':action, 'editor':'web-a'})
         out, calls, _ = self.run_send(st, [{**q1, 'rid':'second', 'replaces':'first', 'inbox':fresh}], {'id':'x'})
         self.assertTrue(out[-1]['error'].startswith(STALE))
         out, calls, _ = self.run_send(st, [{**q1, 'rid':'third', 'replaces':'second', 'inbox':out[-1]['inbox']}], {'id':'x'})

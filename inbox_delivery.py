@@ -127,9 +127,10 @@ def rebase(st, q):
     now = store(st)['threads'].get(row['thread'])
     edited = token.get('version') in (row.get('edits') or []) and row.get('edits_thread') == now
     if token.get('version') == ctx['version'] or edited:
-        # The hold of the reply's own editor was confirmed after the token was taken: the owner's words stand. Any other
-        # move of the counter is left to check(), whose refusal carries the current token for one resend (replaces).
-        mine = q.get('editor') and not q.get('replaces') and ctx.get('held') and ctx.get('holder') == q['editor'] \
+        # The hold of the reply's own editor was confirmed after the token was taken, or our own lost attempt consumed
+        # that hold (checked): the owner's words stand. Any other move of the counter is left to check(), whose refusal
+        # carries the current token for one resend; replace_refusal() alone keeps that resend single.
+        mine = q.get('editor') and (ctx.get('holder') == q['editor'] if ctx.get('held') else q.get('checked')) \
             and (not token.get('held') or token.get('holder') == q['editor'])
         older = isinstance(token.get('edit_version'),int) and token['edit_version'] < ctx['edit_version']
         if not edited and not (mine and older):

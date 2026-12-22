@@ -393,17 +393,17 @@ class InboxWebAcceptance(PageInChrome):
         self.assertFalse(self.page({'eval':"Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})[-1]['eval'])
         self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'A newer unsent reply')
 
-    def test_guarded_retry_cancels_when_owner_edits_during_confirmation(self):
+    def test_guarded_retry_sends_the_original_and_keeps_words_typed_meanwhile(self):
         self.seed_inbox(target='retry-guarded');self.acknowledge(self.queued('draft_control'))
         self.edit('Original guarded reply');self.page({'mclick':'.tm-shared-compose button[type=submit]'})
         old=self.queued('send');self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(old))
         self.feed({'kind':'send_blocked','id':old['id'],'rid':old['rid'],'target':old['target'],'error':'Definitive refusal'})
         self.assertTrue(self.page({'until':"!!document.querySelector('.tm-retry-failed')"})[-1]['until'])
-        self.page({'mclick':'.tm-retry-failed'});hold=self.queued('draft_control')
-        self.edit('Changed during retry confirmation');self.acknowledge(hold)
-        self.assertTrue(self.page({'until':"document.querySelector('.tm-retry-error')?.textContent.includes('changed')"})[-1]['until'])
-        self.assertEqual(self.non_history_actions(),[])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Changed during retry confirmation')
+        self.page({'mclick':'.tm-retry-failed'});hold,retry=self.pressed()
+        self.edit('Typed while the retry leaves');self.acknowledge(hold,settled=False)
+        self.assertEqual(retry['text'],'Original guarded reply')
+        self.assertEqual([q for q in self.non_history_actions() if q['kind']=='send'],[])
+        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Typed while the retry leaves')
 
     def failed_guarded_reply(self):
         self.seed_inbox(target='retry-guarded');self.acknowledge(self.queued('draft_control'))
@@ -413,34 +413,34 @@ class InboxWebAcceptance(PageInChrome):
         self.assertTrue(self.page({'until':"!!document.querySelector('.tm-retry-failed')"})[-1]['until'])
         return old
 
-    def test_guarded_retry_refusal_retains_draft_and_can_acquire_a_fresh_hold(self):
+    def test_guarded_retry_refused_again_keeps_the_words_and_can_be_retried(self):
         old=self.failed_guarded_reply()
-        self.page({'mclick':'.tm-retry-failed'});hold=self.queued('draft_control')
+        self.page({'mclick':'.tm-retry-failed'});hold,retry=self.pressed()
+        self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(retry))
         self.feed({'kind':'draft_control_failed','id':old['id'],'rid':hold['rid'],'error':'Synthetic retry hold refused'})
-        self.assertTrue(self.page({'until':"document.querySelector('.tm-retry-error')?.textContent.includes('Synthetic retry hold refused') && !document.querySelector('.tm-retry-failed').disabled"})[-1]['until'])
+        self.feed({'kind':'send_blocked','id':old['id'],'rid':retry['rid'],'target':old['target'],'error':'Synthetic reply refused'})
+        self.assertTrue(self.page({'until':"[...document.querySelectorAll('.tm-retry-failed')].some(b=>!b.disabled) && document.body.innerText.includes('Synthetic reply refused')"})[-1]['until'])
         self.assertEqual(self.non_history_actions(),[])
         self.assertFalse(self.page({'eval':"Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})[-1]['eval'])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],old['text'])
-        self.page({'mclick':'.tm-retry-failed'});fresh=self.queued('draft_control')
-        self.assertNotEqual(fresh['rid'],hold['rid']);self.acknowledge(fresh,settled=False)
-        retry=self.queued('send');self.assertEqual(retry['text'],old['text']);self.assertEqual(retry['inbox'],self.token)
-        self.assertNotEqual(retry['rid'],old['rid']);self.assertEqual(self.non_history_actions(),[])
+        self.assertTrue(self.page({'eval':"document.querySelector('.tm-shared-compose').closest('.tm-detail,body').innerText.includes("+json.dumps(old['text'])+")"})[-1]['eval'])
+        self.page({'eval':"[...document.querySelectorAll('.tm-retry-failed')].filter(b=>!b.disabled).pop().click()"});fresh,again=self.pressed()
+        self.assertEqual(len({fresh['rid'],hold['rid'],again['rid'],retry['rid'],old['rid']}),5)
+        self.assertEqual(again['text'],old['text']);self.acknowledge(fresh,settled=False)
+        self.assertEqual(self.non_history_actions(),[])
 
-    def test_guarded_retry_timeout_does_not_send_after_late_confirmation(self):
+    def test_guarded_retry_leaves_at_once_and_a_late_confirmation_sends_nothing_more(self):
         old=self.failed_guarded_reply()
-        self.page({'mclick':'.tm-retry-failed'});hold=self.queued('draft_control')
-        # Exercise the real confirmation deadline, without altering the clock
-        # used by delivery age, journal order, or the editor state machine.
+        self.page({'mclick':'.tm-retry-failed'});hold,retry=self.pressed()
+        self.assertEqual((retry['text'],retry['inbox'],retry['editor']),(old['text'],self.token,hold['editor']))
+        self.assertTrue(self.page({'until':"[...document.querySelectorAll('.tm-retry-failed')].every(b=>b.disabled)"})[-1]['until'])
+        # Past the former confirmation deadline, without altering any clock the page uses.
         self.page({'sleep':10200})
-        self.assertTrue(self.page({'until':"document.querySelector('.tm-retry-error')?.textContent.includes('did not answer') && !document.querySelector('.tm-retry-failed').disabled"})[-1]['until'])
         self.assertEqual(self.non_history_actions(),[])
-        self.assertFalse(self.page({'eval':"Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})[-1]['eval'])
-        self.acknowledge(hold)
+        self.assertFalse(self.page({'eval':"!!document.querySelector('.tm-retry-error')?.textContent"})[-1]['eval'])
+        self.acknowledge(hold,settled=False)
         self.assertEqual(self.non_history_actions(),[])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],old['text'])
-        self.page({'mclick':'.tm-retry-failed'});fresh=self.queued('draft_control')
-        self.assertNotEqual(fresh['rid'],hold['rid']);self.acknowledge(fresh,settled=False)
-        retry=self.queued('send');self.assertEqual(retry['text'],old['text']);self.assertEqual(retry['inbox'],self.token)
+        pending=self.page({'eval':"Object.entries(localStorage).filter(([k])=>k.startsWith('hub.inbox.pending.')).flatMap(([,v])=>{const p=JSON.parse(v);return [p.q,...(p.next||[]).map(x=>x.q)]})"})[-1]['eval']
+        self.assertEqual([q['rid'] for q in pending],[retry['rid']])
 
     def test_different_failed_rows_retried_together_queue_behind_each_other(self):
         old=self.failed_external_reply()
@@ -626,15 +626,14 @@ class InboxWebAcceptance(PageInChrome):
             self.assertTrue(self.page({'until':f"document.querySelectorAll('.tm-mine-fail').length==={index+1}"})[-1]['until'])
             if index==0:self.edit('Corrected guarded reply')
             else:self.page({'mclick':'.tm-shared-compose button[type=submit]'})
-            hold=self.queued('draft_control')
+            hold,retry=(self.queued('draft_control'),None) if index==0 else self.pressed()
             self.assertEqual(hold['inbox'],self.token)
             self.assertEqual(self.non_history_actions(),[])
             self.acknowledge(hold,settled=index==0)
-            if index==0:self.page({'mclick':'.tm-shared-compose button[type=submit]'})
-            retry=self.queued('send')
+            if index==0:self.page({'mclick':'.tm-shared-compose button[type=submit]'});retry=self.queued('send')
             self.assertEqual(retry['text'],'Corrected guarded reply')
             self.assertNotEqual(retry['rid'],original['rid'])
-            self.assertEqual(retry['inbox'],self.token)
+            self.assertEqual(retry['inbox'],self.token if index==0 else hold['inbox'])   # the collector moves it over the hold
             self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'')   # its words are in the bubble
             self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(retry))
             self.feed({'kind':'send_failed','id':original['id'],'rid':original['rid'],'error':'Late old refusal'})
@@ -4810,6 +4809,15 @@ class InboxWebAcceptance(PageInChrome):
             time.sleep(.01)
         self.assertEqual(len(found), 1, posts)
         return found[0]
+
+    def pressed(self):
+        """Hold and reply of one press: the page posts both at once, so one spool read may hold the two."""
+        posts=[];deadline=time.monotonic()+5
+        while len(posts)<2 and time.monotonic()<deadline:
+            posts+=[p for p in (json.loads(e["data"]["text"]) for e in self.spooled() if e["type"]=="ext.post") if p.get("kind") in ("draft_control","send")]
+            time.sleep(.01)
+        self.assertEqual([p["kind"] for p in posts],["draft_control","send"])
+        return posts
 
     def queued_history(self, conversation):
         """The history request of one conversation: opening a conversation asks for it by itself, so several may be queued."""

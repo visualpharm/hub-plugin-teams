@@ -111,6 +111,13 @@ class GroupReply(unittest.TestCase):
                           files=["/a/1.png", "/a/2.png"])
         self.assertNotIsInstance(got.exception, sources.NotSent)
 
+    def test_a_crash_is_unknown_and_a_gate_refusal_is_not(self):
+        for line, unknown in (('KeyError: 0', True), ('код 137', True), ('Blocked: closed at night', False)):
+            self.fake(send_error=line)
+            with self.assertRaises(OSError) as got:
+                sources.reply({"wa": "whatsapp", "to": "5491100000007@c.us", "send": "send"}, "Ок")
+            self.assertEqual(isinstance(got.exception, sources.Unknown), unknown, line)
+
 
 class Receipt(unittest.TestCase):
     """main.send_one: отказ до отправки — send_blocked (разбор кладёт черновик с причиной), иначе send_failed."""

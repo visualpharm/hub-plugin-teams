@@ -9,7 +9,7 @@ import time
 
 FRESH = 2 * 3600   # an older "not delivered" verdict no longer sends: the conversation has moved on
 KEEP = 200
-KEYS = ('id', 'rid', 'text', 'files', 'reply_to', 'quote', 'inbox', 'editor', 'target')
+KEYS = ('id', 'rid', 'text', 'files', 'reply_to', 'quote', 'inbox', 'editor', 'target', 'submitted')
 
 
 def store(st):
@@ -42,6 +42,13 @@ def acted(st, q):
             row['state'] = 'superseded'
 
 
+def doubled(st, q):
+    """The same words pressed again before our own repeat of them was over: the repeat already delivered them."""
+    same = lambda a: (a.get('id'), a.get('text') or '', a.get('files') or [])   # noqa: E731
+    return any(row['state'] in ('resent', 'delivered') and row.get('sent_at') and rid != q['rid']
+               and q.get('ts') and q['ts'] <= row['sent_at'] and same(row['q']) == same(q) for rid, row in store(st).items())
+
+
 def prompt(row, name, where):
     q = row['q']
     answer = {'kind': 'delivery_checked', 'rid': q['rid'], 'nonce': row['nonce'], 'delivered': False}
@@ -59,18 +66,19 @@ def prompt(row, name, where):
             "Do not message the owner about it; repair the cause if it is ours.")
 
 
-def verdict(st, q, now=None):
-    """The checked row of a valid verdict; ValueError otherwise. The caller decides what to do with it."""
+def verdict(st, q, now=None, closed=False):
+    """The checked row of a valid verdict and why a message that did not leave may not be repeated any more (or None);
+    ValueError for an invalid verdict. `closed`: the failed attempt still blocks its conversation, so the verdict counts
+    even after the owner tried something else."""
     row = store(st).get(q.get('rid'))
-    if not row or row['state'] != 'asked':
+    if not row or row['state'] not in (('asked', 'superseded') if closed else ('asked',)):
         raise ValueError('No open delivery check for this request')
     if q.get('_author') != row.get('to') or q.get('nonce') != row['nonce']:
         raise ValueError('Verdict author or request does not match')
     if not isinstance(q.get('delivered'), bool):
         raise ValueError('delivered must be true or false')
-    if not q['delivered']:
-        if (now or time.time()) - row['at'] > FRESH:
-            raise ValueError('The check is too old to send the message again')
-        if row['open'] and row['q']['id'] not in (st.get('open') or {}):
-            raise ValueError('The conversation was answered meanwhile')
-    return row
+    if (now or time.time()) - row['at'] > FRESH:
+        return row, 'The message did not leave; the check took too long to send it later on its own'
+    if row['state'] == 'superseded' or row['open'] and row['q']['id'] not in (st.get('open') or {}):
+        return row, 'The message did not leave; the conversation has moved on'
+    return row, None

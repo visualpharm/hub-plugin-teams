@@ -1487,6 +1487,10 @@ def send_replies(st, reader, queue, put=post, now=None):
             save(st)
             continue
         if delivery_checks.eligible(q):
+            if delivery_checks.doubled(st, q):
+                put({"kind": "send_blocked", "id": q["id"], "rid": q["rid"], "error": "This message was already sent",
+                     **({"target": q["target"]} if q.get("target") else {})})
+                continue
             delivery_checks.acted(st, q)
         send_one(st, reader, q, put, now)
     for rid, q in list(later.items()):
@@ -2066,20 +2070,24 @@ def recover_sends(st, put=post):
 def delivery_checked(st, reader, v, put, now=None):
     """The session's verdict: the message is there -> sent; it is not -> one more attempt under the same request ID."""
     try:
-        row = delivery_checks.verdict(st, v, now.timestamp() if now else None)
+        key = inbox_delivery.claim_key(st, v.get("rid"))
+        row, late = delivery_checks.verdict(st, v, now.timestamp() if now else None, closed=bool(key))
         q = dict(row["q"])
         ref = (st.get("refs") or {}).get(q["id"]) or {}
         if q.get("target") and q["target"] != target_of(ref):
             raise ValueError("The conversation address changed")
-        key = inbox_delivery.claim_key(st, q["rid"])
         if v["delivered"] and key and not (isinstance(v.get("message_id"), str) and v["message_id"].strip()):
             raise ValueError("message_id of the delivered Teams message is required")
     except ValueError as e:
         put({"kind": "delivery_check_rejected", "rid": v.get("rid"), "error": short(e)})
         return
     echo = lambda e: put({**e, **({"target": q["target"]} if q.get("target") and e.get("rid") == q["rid"] else {})})   # noqa: E731
-    row["state"] = "delivered" if v["delivered"] else "resent"   # durable before the transport: never a second repeat
+    if not v["delivered"] and not late and went_later(st, q["rid"]):
+        late = "The message did not leave; a later one already did"
+    # durable before the transport: never a second repeat
+    row["state"] = "delivered" if v["delivered"] else "late" if late else "resent"
     if v["delivered"]:
+        row["sent_at"] = time.time()
         if key:
             inbox_delivery.finish(st, key, "claimed")
             text = collect.plain(collect.html_body(outgoing_text((q.get("text") or "")[:POST_MAX], q.get("reply_to"), q.get("quote")))["body"]["content"])
@@ -2096,9 +2104,34 @@ def delivery_checked(st, reader, v, put, now=None):
         return
     if key:
         inbox_delivery.finish(st, key, "held")   # proven not submitted: the same claim may be taken once more
+    if late:   # the owner sees it as not sent and decides; sending it now would put it out of order
+        event = {"kind": "send_failed", "id": q["id"], "rid": q["rid"], "error": late}
+        out = (st.get("reply_out") or {}).get(q["rid"])
+        if out:
+            out.update(state="done", event=event)
+        save(st)
+        echo(event)
+        return
     (st.get("inbox_rejections") or {}).pop(q["rid"], None)
     save(st)
-    send_one(st, reader, {**q, "checked": True}, put, now)
+
+    def tell(event):
+        if event.get("rid") == q["rid"] and event.get("kind") == "sent":
+            row["sent_at"] = time.time()
+        put(event)
+    send_one(st, reader, {**q, "checked": True}, tell, now)
+
+
+def went_later(st, rid):
+    """A later reply to the same conversation left, or may have left: repeating the earlier one would break the order."""
+    outs, refs = st.get("reply_out") or {}, st.get("refs") or {}
+    if rid not in outs:
+        return False
+    place = lambda out: target_of(refs[out["id"]]) if refs.get(out.get("id")) else out.get("id")   # noqa: E731
+    rows = list(outs)
+    return any(place(outs[r]) == place(outs[rid]) and (outs[r].get("state") == "pending"
+               or (outs[r].get("event") or {}).get("kind") == "sent" or (outs[r].get("event") or {}).get("unresolved"))
+               for r in rows[rows.index(rid) + 1:])
 
 
 STALE_INBOX='Inbox changed'

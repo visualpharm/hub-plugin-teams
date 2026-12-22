@@ -97,6 +97,31 @@ class Plain(unittest.TestCase):
             self.assertEqual(calls, [text])
             self.assertEqual(out[-1]['kind'], 'delivery_check_rejected')
 
+    def test_a_repeat_never_overtakes_what_left_later(self):
+        for second in (None, AFTER):
+            st = {**base.outside(), 'open': {}}
+            with Session():
+                base.run(st, [base.ask('one'), base.ask('two', 'one')], lambda text: AFTER if text == 'Text one' else second)
+                out, calls = base.run(json.loads(json.dumps(st)), [verdict(st, 'one', False)], None)
+            self.assertEqual(calls, [])
+            self.assertEqual([(p['kind'], p['rid'], p.get('unresolved')) for p in out], [('send_failed', 'one', None)])
+
+    def test_a_late_verdict_ends_as_not_sent_instead_of_an_endless_unknown(self):
+        st, *_ = self.fail(AFTER)
+        main.delivery_checks.store(st)['one']['at'] = time.time() - 3 * 3600
+        with Session():
+            out, calls = base.run(st, [verdict(st, 'one', False)], None)
+        self.assertEqual((calls, [p['kind'] for p in out], 'unresolved' in out[0]), ([], ['send_failed'], False))
+
+    def test_retry_pressed_while_the_repeat_was_leaving_is_not_a_second_message(self):
+        st, *_ = self.fail(BEFORE)
+        pressed = base.ask('retry', text='Text one')
+        with Session():
+            out, calls = base.run(st, [verdict(st, 'one', False), pressed], None)
+            self.assertEqual((calls, base.kinds(out, 'retry')), (['Text one'], ['send_blocked']))
+            later = base.ask('again', text='Text one', ts=time.time() + 5)
+            self.assertEqual(base.run(st, [later], None)[1], ['Text one'])   # the same words on purpose, afterwards
+
     def test_a_foreign_a_stale_or_a_vague_verdict_sends_nothing(self):
         for more in ({'_author': 'other'}, {'nonce': 'x'}, {'delivered': 'no'}, {'rid': 'unknown'}):
             st, *_ = self.fail(BEFORE)
@@ -147,6 +172,22 @@ class Teams(base.Teams):
             out = self.send(verdict(self.st, 'one', True, message_id='own-1'))
         sent = next(p for p in out if p['kind'] == 'sent')
         self.assertEqual((sent['receipt']['id'], sent['submitted_inbox'], len(self.sent)), ('own-1', token, 1))
+
+    def test_the_repeat_goes_after_the_lost_attempt_consumed_the_owners_hold(self):
+        self.hold('web-a')
+        self.failed(RuntimeError('lost'))
+        with Session():
+            self.send(verdict(self.st, 'one', False))
+        self.assertEqual(self.sent, ['Text one', 'Text one'])
+
+    def test_a_retry_refused_meanwhile_does_not_leave_the_chat_blocked(self):
+        self.failed(RuntimeError('lost'))
+        with Session():
+            self.send(self.ask('two', delivery.context(self.st, 'a')))
+            out = self.send(verdict(self.st, 'one', False))
+            self.assertEqual((out[-1]['kind'], out[-1]['rid'], len(self.sent)), ('send_failed', 'one', 1))
+            self.send(self.ask('three', delivery.context(self.st, 'a')))
+        self.assertEqual(self.sent[1:], ['Text three'])
 
     def test_an_unreadable_chat_is_checked_too(self):
         with Session() as hub:

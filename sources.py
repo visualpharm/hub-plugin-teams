@@ -1451,15 +1451,17 @@ def wa_title(ref):
 
 def wa_send(cmd, files):
     """send wa: отказ команды до отправки (send failed: WhatsApp Web: … без «reconcile before retry» — драйвер
-    не нажал «отправить») — NotSent; итог неизвестен (пометка reconcile, сбой процесса, таймаут) — OSError как был.
-    Несколько файлов: первый мог уйти, отказ — о следующем, итог неизвестен."""
+    не нажал «отправить») — NotSent; ночь/выходной и незапустившаяся команда — OSError как был: ничего не ушло.
+    Всё остальное (reconcile, сбой процесса, отказ о втором файле — первый мог уйти) — Unknown: повтор был бы дублем."""
     try:
         return run_send(cmd)
     except OSError as e:
         line = getattr(e, "full", "") or str(e)
         if len(files) <= 1 and re.match(r"send failed: WhatsApp Web: ", line) and not re.search(r"(?i)reconcile", line):
             raise NotSent(str(e)) from None
-        raise
+        if not hasattr(e, "full") or re.match(r"(Blocked|Held|Not sent)\b|\S+: error: ", line):
+            raise
+        raise Unknown(UNCONFIRMED) from None
 
 
 class Held(OSError):
@@ -1483,6 +1485,8 @@ def reply(ref, text, files=None, reply_to=None, quote=None):
         return _reply(ref, text, files or [], reply_to, quote)
     except NotSent as e:
         raise NotSent(human(e)) from None
+    except Unknown:
+        raise
     except subprocess.TimeoutExpired:
         raise Unknown(UNCONFIRMED) from None
     except OSError as e:

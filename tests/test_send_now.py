@@ -141,7 +141,7 @@ class EarlyReceipt(unittest.TestCase):
     def test_refusals_keep_their_meaning_and_a_timeout_is_unknown(self):
         cases = [('sys.exit("send failed: WhatsApp Web: chat not found")', sources.NotSent),
                  ('sys.exit("send failed: WhatsApp Web: submitted; reconcile before retry")', sources.Unknown),
-                 ('sys.exit("Blocked: quiet hours")', sources.Held), ('sys.exit("no route")', OSError)]
+                 ('sys.exit("Blocked: quiet hours")', sources.Held), ('sys.exit("no route")', sources.Unknown)]
         for body, kind in cases:
             with self.subTest(body=body), tempfile.TemporaryDirectory() as folder:
                 with self.assertRaises(OSError) as caught:
