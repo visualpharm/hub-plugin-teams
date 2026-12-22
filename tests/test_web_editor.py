@@ -4700,8 +4700,13 @@ class InboxWebAcceptance(PageInChrome):
             self.page({"viewport": {"width": width, "height": height}}, *steps, {"shot": str(out / f"{name}.png"), "width": width, "height": height})
 
     def force_lang(self, lang):
-        """Page language as the shared T() reads it; survives later snapshots."""
+        """Page language as the plugin's T() reads it: hub.lang first, then <html lang>, then the owner's; survives later snapshots.
+
+        hub.lang is a constant of the loaded page, so the plugin's own copy of ui-text.js gets a hub of the wanted language."""
         self.page({"eval": "(async()=>{const {S,render}=await import('/static/js/state.js');let v=S.snap;"
+                   "const own=performance.getEntriesByType('resource').map(e=>e.name).filter(n=>/\\/ui-text\\.js(\\?|$)/.test(n)&&!n.includes('/static/js/'));"
+                   "if(!own.length)throw Error('the plugin ui-text.js is not loaded');"
+                   "for(const url of new Set(own))(await import(url)).bindHub({lang:" + json.dumps(lang) + ",snapshot:()=>S.snap});"
                    "const fix=x=>{if(x)x.owner={...(x.owner||{}),lang:" + json.dumps(lang) + "};return x};"
                    "Object.defineProperty(S,'snap',{configurable:true,get(){return v},set(x){v=fix(x)}});v=fix(v);"
                    "document.documentElement.lang=" + json.dumps(lang) + ";render();return true})()"})
