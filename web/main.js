@@ -136,12 +136,10 @@ const hasOwnerDraft=m=>!!(savedDraft(m)?.text.trim() || savedDraft(m)?.files?.le
 // Delivery admission is separate from the editable draft: typing must never
 // erase an uncertain request, and reload must not turn it into a new send.
 const pendingReplyKey=m=>"hub.inbox.pending.v1:"+JSON.stringify([hubName(),m.src,m.contact||m.chat||m.link||"",m.id,m.target||""]);
-const PENDING_REPLY_NOTICE="A reply is awaiting confirmation. Your draft is retained.";
-const UNKNOWN_REPLY_NOTICE="Submission is awaiting confirmation. Your draft is retained.";
-const isReplyNotice=text=>[PENDING_REPLY_NOTICE,UNKNOWN_REPLY_NOTICE].includes(text);
-function replyNotice(st,text) {
-  if(!st.error || isReplyNotice(st.error))st.error=text;
-}
+// One record per conversation: the head of the queue {q,ts} and the owner's next replies behind it (next).
+const samePost=(a,b)=>!!a && !!b && (a.post===b.post || !!a.at && a.at===b.at && a.target===b.target);   // an edited message is reposted
+const filePaths=files=>(files || []).map(f=>typeof f==="string" ? f : f?.path);
+const pendingRowOk=(m,row)=>row?.q?.kind==="send" && row.q.id===m.id && typeof row.q.rid==="string" && typeof row.q.text==="string" && Number.isFinite(row.ts);
 function pendingReply(m) {
   if(!m)return null;
   let raw;
@@ -150,17 +148,47 @@ function pendingReply(m) {
   try {
     if(!raw)return null;
     const row=JSON.parse(raw);
-    if(row?.q?.kind!=="send" || row.q.id!==m.id || typeof row.q.rid!=="string" || typeof row.q.text!=="string" || !Number.isFinite(row.ts))throw Error("Invalid pending reply");
+    if(!pendingRowOk(m,row))throw Error("Invalid pending reply");
+    const next=(Array.isArray(row.next) ? row.next : []).filter(x=>pendingRowOk(m,x));
+    if(next.length)row.next=next;else delete row.next;
     return row;
   } catch { return {blocked:true}; }
 }
+const pendingRows=m=>{const p=pendingReply(m);return p?.q ? [p,...(p.next || [])] : [];};
+const pendingRow=(m,rid)=>pendingRows(m).find(x=>x.q.rid===rid);
+function storePending(m,rows) {
+  if(!rows.length){localStorage.removeItem(pendingReplyKey(m));return;}
+  const [head,...next]=rows.map(({q,ts})=>({q,ts}));
+  localStorage.setItem(pendingReplyKey(m),JSON.stringify({...head,...(next.length ? {next} : {})}));
+}
+// The reply this one goes after. A reply scheduled for its own hour holds nobody.
+function queueTail(m) {
+  // A request that never reached the journal has nothing to wait for either.
+  const lost=x=>sends.get(x.q.rid)?.unseen && Date.now()/1000-x.ts>10;
+  const tail=pendingRows(m).filter(x=>!x.q.at && sends.get(x.q.rid)?.state!=="later" && !lost(x)).at(-1)?.q.rid;
+  return tail || [...sends].filter(([,x])=>x.id===m.id && x.state==="wait" && !x.at).at(-1)?.[0];
+}
+// A second press of the same reply is not a second reply: the same words and files right after the first, or from a tab
+// that did not press the first one (another tab, this page reloaded).
+function pressedTwice(m,q) {
+  const last=pendingRows(m).at(-1),x=last && sends.get(last.q.rid);
+  return last && (!x || ["wait","unresolved"].includes(x.state)) && (!x?.local || Date.now()/1000-last.ts<2) &&
+    last.q.text===q.text && (last.q.at || "")===(q.at || "") && JSON.stringify(filePaths(last.q.files))===JSON.stringify(filePaths(q.files)) ? last.q.rid : null;
+}
+// Saves the request before any transport and puts it behind the owner's replies still on their way.
+// Returns {duplicate: rid} when this is the same press again: nothing is sent then.
 async function retainReply(m,q,{validate,retryOf,onRetained}={}) {
   const persist=()=>{
     validate?.();
-    if(pendingReply(m))throw Error("A reply is awaiting confirmation. Your draft is retained.");
+    const unsaved=()=>Error("Could not save this reply before sending. Keep this page open and try again.");
+    if(pendingReply(m)?.blocked)throw unsaved();
+    const duplicate=!retryOf && !q.replaces && pressedTwice(m,q);
+    if(duplicate)return {duplicate};
+    const after=!q.at && !q.replaces && queueTail(m);
+    if(after) {q.after=after;try {boundedRequest(q);}catch(e) {delete q.after;throw e;}}
     let retained=false;
     try {
-      localStorage.setItem(pendingReplyKey(m),JSON.stringify({q,ts:Date.now()/1000}));retained=true;
+      storePending(m,[...pendingRows(m),{q,ts:Date.now()/1000}]);retained=true;
       if(retryOf) {
         const saved=savedDraft(m),key=draftKey(m);
         // Only move an untouched failed attempt's tombstone. A newer edit,
@@ -177,37 +205,42 @@ async function retainReply(m,q,{validate,retryOf,onRetained}={}) {
         }
       }
     } catch {
-      if(retained)try {if(pendingReply(m)?.q?.rid===q.rid)localStorage.removeItem(pendingReplyKey(m));}catch {}
-      throw Error("Could not save this reply before sending. Keep this page open and try again.");
+      if(retained)try {storePending(m,pendingRows(m).filter(x=>x.q.rid!==q.rid));}catch {}
+      throw unsaved();
     }
-    sends.set(q.rid,{...q,guarded:guardedReply(m),ts:Date.now()/1000,mine:true,state:"wait"});
+    sends.set(q.rid,{...q,guarded:guardedReply(m),ts:Date.now()/1000,mine:true,state:"wait",local:true,sourceAt:m.at});
     // Retry starts transport synchronously after its final admission check,
     // without holding the Web Lock while waiting for the network response.
     onRetained?.();
   };
-  if(typeof navigator!=="undefined" && navigator.locks)await navigator.locks.request(pendingReplyKey(m),persist);
-  else persist();
+  if(typeof navigator!=="undefined" && navigator.locks)return await navigator.locks.request(pendingReplyKey(m),persist);
+  return persist();
+}
+// The journal keeps the order the owner pressed in: the next request leaves this page after the previous one arrived.
+const posting=new Map();
+function postReply(m,q) {
+  const key=pendingReplyKey(m),previous=posting.get(key);
+  const run=previous ? previous.then(()=>mark("send",q)) : mark("send",q);
+  const settled=run.catch(()=>{});posting.set(key,settled);
+  settled.then(()=>{if(posting.get(key)===settled)posting.delete(key);});
+  return run;
+}
+// The page could not post the request, or lost the answer: it is repeated only by the owner. Seen in the journal — it waits as usual.
+function unposted(rid) {
+  const x=sends.get(rid);
+  if(x?.state==="wait" && !x.sequence)sends.set(rid,{...x,state:"unresolved",unseen:true});
 }
 function restorePendingReply(m) {
-  const row=pendingReply(m);
-  if(row?.q && !sends.has(row.q.rid))sends.set(row.q.rid,{...row.q,guarded:guardedReply(m),ts:row.ts,mine:true,state:"unresolved"});
+  for(const row of pendingRows(m))if(!sends.has(row.q.rid))
+    sends.set(row.q.rid,{...row.q,guarded:guardedReply(m),ts:row.ts,mine:true,state:"unresolved",unseen:true,sourceAt:m.at});
 }
 async function settlePendingReply(m,rid) {
   if(!m)return;
   const settle=()=>{
-    const pending=pendingReply(m);
-    if(pending && pending.q?.rid!==rid)return;
-    try {
-      if(pending)localStorage.removeItem(pendingReplyKey(m));
-      // Owner echoes from another client have no local pending record.
-      // Clear only our notice, and only once no other reply is pending.
-      if(!deliveryPending(m)) {
-        const st=composing.get(m.id);
-        if(st && isReplyNotice(st.error))st.error="";
-        if(isReplyNotice(error))error="";
-      }
-    }
-    catch { error="Could not save delivery confirmation. Keep this page open."; }
+    const rows=pendingRows(m);
+    if(!rows.some(x=>x.q.rid===rid))return;
+    try {storePending(m,rows.filter(x=>x.q.rid!==rid));}
+    catch {error="Could not save delivery confirmation. Keep this page open.";}
   };
   if(typeof navigator!=="undefined" && navigator.locks)await navigator.locks.request(pendingReplyKey(m),settle);else settle();
 }
@@ -454,7 +487,7 @@ function editorFact(d) {
     const st = composing.get(id), m = msgs.get(id);
     if (m && state.token) m.inbox = state.token;
     if (st) st.error = state.error;
-    if (st && state.needsHold && !state.control && !state.delivery) st.started = false;
+    if (st && !state.control && !state.queued() && (state.needsHold || state.token?.holder !== state.editor)) st.started = false;
     if (state.retry) staleRetries.add(id);
     if (st?.closing && !state.control && !state.token.held) composing.delete(id);
     if (state.delivery?.state === "sent") {
@@ -467,7 +500,8 @@ function editorFact(d) {
 }
 const replyOk = new Set();   // id сообщений, запощенных до «Ответить»: процесс дописал им адрес ответа (пост reply)
 const WAIT_MAX = 150;        // с: процесс отвечает за пару секунд; дольше — он не запущен
-const replyLate = x => x?.state === "wait" && Date.now() / 1000 - x.ts > WAIT_MAX;
+const queuedBehind = x => x?.state === "wait" && sends.get(x.after)?.state === "wait";   // an earlier reply to the same person is still on its way
+const replyLate = x => x?.state === "wait" && !queuedBehind(x) && Date.now() / 1000 - Math.max(x.ts, sends.get(x.after)?.deliveredTs || 0) > WAIT_MAX;
 // пусто: что чтение идёт, а нового нет — со ссылкой на последнее входящее (последний пост status процесса)
 function emptyNote() {
   const l = status?.ok && status.last;
@@ -594,18 +628,21 @@ let toBottom = false;   // открыли переписку с человеко
 
 const secs = (iso) => Date.parse(iso) / 1000;
 const sentOk = (id) => [...sends.values()].some((x) => x.id === id && x.state === "ok");
-const isArchived = m => hidden.has(m.id) || replyArchived.has(m.id) && !hasOwnerDraft(m);
+// The owner's last reply did not go although an earlier one did: the conversation stays open for it.
+const failedAfter = m => { const own=[...sends.values()].filter(x=>x.id===m.id && x.mine && x.state!=="later"), last=own.sort((a,b)=>a.ts-b.ts).at(-1);
+  return ["fail","unresolved"].includes(last?.state) && own.some(x=>x.state==="ok"); };
+const isArchived = m => hidden.has(m.id) || replyArchived.has(m.id) && !hasOwnerDraft(m) && !replyUnsettled(m) && !failedAfter(m);
 // An unbound answered fact cannot close a conversation whose own reply still awaits its trusted receipt.
 const replyUnsettled = m => { const p=pendingReply(m); return !!p && !p.storageUnavailable; };
-const done = (m) => hidden.has(m.id) || (!hasOwnerDraft(m) && (replyArchived.has(m.id) || answered.has(m.id) && !replyUnsettled(m) || work.has(m.id) || sentOk(m.id)));
+const done = (m) => hidden.has(m.id) || !hasOwnerDraft(m) && !failedAfter(m) && (work.has(m.id) || !replyUnsettled(m) && (replyArchived.has(m.id) || answered.has(m.id) || sentOk(m.id)));
 const outgoing = (m, states) => [...sends.values()].some(s => s.id === m.id && states.includes(s.state));
 const deliveryPending = m => outgoing(m,["wait","later","unresolved"]) || !!pendingReply(m);
 function inFolder(m, folder = tab) {
   if (isIgnored(m)) return false;
   if (folder === "sent") return sentOk(m.id) || deliveredReactions.has(m.id) || outgoing(m,["later"]);
-  if (folder === "archive") return (hidden.has(m.id) || replyArchived.has(m.id) && !hasOwnerDraft(m)) && !answered.has(m.id) && !sentOk(m.id) && !deliveredReactions.has(m.id);
+  if (folder === "archive") return isArchived(m) && !answered.has(m.id) && !sentOk(m.id) && !deliveredReactions.has(m.id);
   if (folder === "all") return true;   // «Все»: прочитанные, отвеченные и убранные — ничего не прячется (счёта на вкладке нет)
-  if (folder === "failed") return !hidden.has(m.id) && !answered.has(m.id) && outgoing(m,["fail","unresolved"]);
+  if (folder === "failed") return !hidden.has(m.id) && (failedAfter(m) || !answered.has(m.id) && outgoing(m,["fail","unresolved"]));
   return folder === "new" ? !done(m) : done(m);
 }
 
@@ -625,8 +662,8 @@ async function sync() {
       if (d?.rid && detachedSends.has(d.rid)) continue;
       if (p.by === AUTHOR && d?.rid && sends.has(d.rid) && d.id && sends.get(d.rid).id!==d.id) continue;
       if (p.by === AUTHOR && d?.rid && ["sent","scheduled","canceled","send_failed","send_blocked","send_uncertain","send_duplicate"].includes(d.kind)) {
-        const pending=pendingReply(msgs.get(d.id));
-        const target=sends.get(d.rid)?.target || (pending?.q?.rid===d.rid ? pending.q.target : null);
+        const pending=pendingRow(msgs.get(d.id),d.rid);
+        const target=sends.get(d.rid)?.target || pending?.q.target;
         if(target && d.target!==target)continue;
         // An accepted delivery is terminal for this request. Delayed refusal,
         // schedule or reconciliation facts must not offer to send it again.
@@ -638,7 +675,7 @@ async function sync() {
         if(sends.get(d.rid)?.state==='fail' && (d.kind==='send_failed' && d.unresolved ||
            d.kind==='send_uncertain' || d.kind==='send_duplicate' && d.state!=='sent'))continue;
         if(d.kind==="send_duplicate" && d.state==="sent" && guardedReply(msgs.get(d.id))) {
-          const token=pending?.q?.inbox || editorStates.get(d.id)?.delivery?.token || msgs.get(d.id)?.inbox;
+          const token=pending?.q.inbox || editorStates.get(d.id)?.row(d.rid)?.token || msgs.get(d.id)?.inbox;
           if(!token?.version || d.version!==token.version || !d.receipt?.id)continue;
         }
       }
@@ -676,7 +713,9 @@ async function sync() {
         chain.opened(d.id, Number(p.id.slice(1)), (old) => replacedBy(old, message));
         if (!previous && chain.predecessors(d.id).length) replaced.push([d.id, chain.predecessors(d.id)[0]]);
         restorePendingReply(message);
-        editorStates.get(d.id)?.observe(msgs.get(d.id));
+        const editing=editorStates.get(d.id),field=composing.get(d.id);
+        editing?.observe(message);
+        if(field && editing?.needsHold && !editing.control)field.started=false;
         if (d.answered) { answered.add(d.id); answeredAt.set(d.id, p.id); reopened.delete(d.id); }
       } else if (p.by === AUTHOR && d?.kind === "answered") { answered.add(d.id); answeredAt.set(d.id, p.id); reopened.delete(d.id); chain.closed(d.id, d.newer, Number(p.id.slice(1))); }
       else if (p.by === AUTHOR && ["read","read_failed"].includes(d?.kind)) {
@@ -718,20 +757,22 @@ async function sync() {
       else if (p.by === "owner" && d?.kind === "send" && d.rid) {
         // The automatic resend names the refused rid: it is no longer a separate failed reply (here or after reload).
         if (typeof d.replaces==="string" && d.replaces!==d.rid && sends.get(d.replaces)?.state!=="ok") { sends.delete(d.replaces);detachedSends.add(d.replaces); }
-        sends.set(d.rid, { ...d, guarded:guardedReply(msgs.get(d.id)),ts:p.ts,mine:true,state:"wait",sequence:Number(p.id.slice(1)),...(sends.get(d.rid) || {}) });
+        const {unseen,...known}=sends.get(d.rid) || {}, row=editorStates.get(d.id)?.row(d.rid);
+        if(unseen) {known.state="wait";if(row?.state==="unresolved")row.state="queued";}   // it did reach the journal
+        sends.set(d.rid, { ...d, guarded:guardedReply(msgs.get(d.id)),ts:p.ts,mine:true,state:"wait",sourceAt:msgs.get(d.id)?.at,...known,sequence:Number(p.id.slice(1)) });
       }
       else if (p.by === AUTHOR && d?.kind === "archived") acceptArchive(d);
       else if (p.by === AUTHOR && d?.kind === "sent" && d.rid) {
         const guarded = guardedReply(msgs.get(d.id));
         if (guarded && !d.receipt?.id) continue;
-        const pending=pendingReply(msgs.get(d.id));
-        if(guarded && pending?.q?.rid===d.rid && (pending.q.inbox?.version!==d.submitted_inbox?.version || pending.q.inbox?.edit_version!==d.submitted_inbox?.edit_version))continue;
-        const delivery = editorStates.get(d.id)?.delivery;
-        if (guarded && delivery?.rid === d.rid && delivery.state !== "sent") continue;
+        const pending=pendingRow(msgs.get(d.id),d.rid);
+        if(guarded && pending && (pending.q.inbox?.version!==d.submitted_inbox?.version || pending.q.inbox?.edit_version!==d.submitted_inbox?.edit_version))continue;
+        const delivery = editorStates.get(d.id)?.row(d.rid);
+        if (guarded && delivery && delivery.state !== "sent") continue;
         const x = sends.get(d.rid) || {}; sends.set(d.rid, { ...x, id: d.id, state: "ok", deliveredTs:x.deliveredTs ?? p.ts, deliveredSequence:x.deliveredSequence ?? Number(p.id.slice(1)) }); answered.add(d.id); answeredAt.set(d.id, p.id);
         await settlePendingReply(msgs.get(d.id),d.rid);
         acceptDraft(msgs.get(d.id),d.rid);
-        if (!guarded && !hasOwnerDraft(msgs.get(d.id))) { composing.get(d.id)?.box?.set({text:"",files:[]}); composing.delete(d.id); }
+        if (!guarded && !hasOwnerDraft(msgs.get(d.id)) && !replyUnsettled(msgs.get(d.id))) { composing.get(d.id)?.box?.set({text:"",files:[]}); composing.delete(d.id); }
       }
       else if (p.by === "owner" && ["react","unreact"].includes(d?.kind) && d.rid) {
         const old = reactionSends.get(d.id);
@@ -756,14 +797,15 @@ async function sync() {
         clearTimeout(x.cancelTimer);sends.delete(d.rid);
         await settlePendingReply(m,d.rid);
         if (m && (x.canceling || savedDraft(m)?.pendingRid===d.rid)) {
-          const st=composing.get(m.id), saved=savedDraft(m);
-          // The canceled payload may be older than edits made while it waited.
-          const text=st?.text ?? saved?.text ?? x.text ?? "";
-          const files=st?.files ?? saved?.files ?? [];
-          saveDraft(m,text,null,files);
+          // The canceled words come back to the field; what the owner wrote since then follows them.
+          const saved=savedDraft(m), typed=hasOwnerDraft(m), own=saved?.pendingRid===d.rid;
+          const text=own ? saved.text : [x.text || "",...(typed && saved?.text.trim() ? [saved.text] : [])].join("\n");
+          const back=own ? saved.files || [] : filePaths(x.files).filter(Boolean).map(path=>({path,name:path.split("/").pop()}));
+          const files=own ? back : [...back,...(typed ? saved?.files || [] : [])];
           const state=editorStates.get(m.id);
-          if (state?.delivery?.rid===d.rid) { state.delivery=null;state.error="";state.token=m.inbox; }
-          if (st) { st.error="";st.started=false; }
+          if (state) { state.drop(d.rid);state.error="";state.token=m.inbox; }
+          fillReply(m,text,files,null);
+          const st=composing.get(m.id);if (st) { st.error="";st.started=false; }
         }
       }
       else if (p.by === AUTHOR && d?.kind === "config") { signature = String(d.signature || "").trim(); inboxProtocol = d.inbox_protocol; replyReplay = d.reply_replay===1; archiveSupported=d.send_archive===1 && d.archive_selection===1; reactionTargetSupported = d.reaction_target===1; reactionUnsetSupported = d.reaction_unset===1; hoursForBound = d.hours_for_bound===1; sendHours = workingHours(d.hours); historyAvailable = d.v>=3 || inboxProtocol?.version===1; applyIgnored(d.ignored); }
@@ -774,20 +816,20 @@ async function sync() {
         if(result==='storage' && composing.get(d.id))composing.get(d.id).weekendError="Could not save the weekend confirmation. Keep this page open.";
       }
       else if (p.by === AUTHOR && ["thread","thread_failed"].includes(d?.kind)) historyFact(d,p.id);
-      else if (p.by === AUTHOR && d?.kind === "send_failed" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: d.unresolved ? "unresolved" : "fail", error: d.error || (d.unresolved ? "Delivery needs reconciliation" : "ошибка") });if(!d.unresolved)await settlePendingReply(msgs.get(d.id),d.rid); }
+      else if (p.by === AUTHOR && d?.kind === "send_failed" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: d.unresolved ? "unresolved" : "fail", error: d.error || (d.unresolved ? "Delivery needs reconciliation" : "ошибка") });if(!d.unresolved){await settlePendingReply(msgs.get(d.id),d.rid);returnRefused(msgs.get(d.id),d.rid);} }
       else if (p.by === AUTHOR && d?.kind === "send_blocked" && d.rid && editorStates.get(d.id)?.retry?.replaces===d.rid) continue;   // resendStale takes it
-      else if (p.by === AUTHOR && d?.kind === "send_blocked" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: "fail", error: d.error || "Reply retained" });await settlePendingReply(msgs.get(d.id),d.rid); }
+      else if (p.by === AUTHOR && d?.kind === "send_blocked" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: "fail", error: d.error || "Reply retained" });await settlePendingReply(msgs.get(d.id),d.rid);returnRefused(msgs.get(d.id),d.rid); }
       else if (p.by === AUTHOR && ["send_uncertain", "send_duplicate"].includes(d?.kind) && d.rid) {
         const guarded=guardedReply(msgs.get(d.id));
         const previous=sends.get(d.rid) || {};
         const confirmed=d.kind==='send_duplicate' && d.state==='sent' && (guarded ? !!d.receipt?.id : previous.kind==='send' || previous.state==='ok');
         sends.set(d.rid, { ...previous, id: d.id, state: confirmed ? "ok" : "unresolved", ...(confirmed ? {deliveredTs:previous.deliveredTs ?? p.ts,deliveredSequence:previous.deliveredSequence ?? Number(p.id.slice(1))} : {}), error: d.error || "Delivery needs reconciliation" });
-        if(confirmed && (!guarded || pendingReply(msgs.get(d.id))?.q?.inbox?.version===d.version)) {
+        if(confirmed && (!guarded || pendingRow(msgs.get(d.id),d.rid)?.q.inbox?.version===d.version)) {
           const m=msgs.get(d.id);
           answered.add(d.id);answeredAt.set(d.id,p.id);
           await settlePendingReply(m,d.rid);
           acceptDraft(m,d.rid);
-          if(!guardedReply(m) && !hasOwnerDraft(m)) { composing.get(d.id)?.box?.set({text:"",files:[]});composing.delete(d.id); }
+          if(!guardedReply(m) && !hasOwnerDraft(m) && !replyUnsettled(m)) { composing.get(d.id)?.box?.set({text:"",files:[]});composing.delete(d.id); }
         }
       }
       else if (p.reply_to && p.by !== AUTHOR && p.by !== "owner") {
@@ -1974,9 +2016,10 @@ function openCompose(m, text, why = "", focus = true) {
 // Поле ответа без перерисовки: черновик хаба встаёт в поле и при отрисовке переписки (thread)
 function startCompose(m, text, why = "", focus = true) {
   let suggested = false, offerTs;
+  const saved=savedDraft(m), away=!!saved?.pendingRid && (sends.has(saved.pendingRid) ? sends.get(saved.pendingRid).state!=="fail" : !!pendingRow(m,saved.pendingRid));
   if (text === undefined) {
-    const saved=savedDraft(m);
-    if (saved!==undefined) text = saved.text;
+    // The words of a reply on its way are in its bubble, not in the field.
+    if (saved!==undefined) text = away ? "" : saved.text;
     else {
       const offer = hubOffer(m), latest = offer.latest;
       text = offer.text && !QUICK_REACTIONS.includes(offer.text.trim()) ? signed(offer.text,m) : "";
@@ -1984,12 +2027,28 @@ function startCompose(m, text, why = "", focus = true) {
     }
   }
   const state = guardedReply(m) ? new InboxEditor(m, editorIdentity(), text) : null;
-  const pending=pendingReply(m);
-  if(state && pending?.q?.inbox)state.delivery={rid:pending.q.rid,token:pending.q.inbox,text:pending.q.text,target:pending.q.target,state:"unresolved"};
+  if(state)for(const {q} of pendingRows(m))if(q.inbox) {
+    const known=sends.get(q.rid)?.state;
+    state.enqueue({rid:q.rid,token:q.inbox,text:q.text,target:q.target,at:q.at,files:q.files,state:known==="wait" ? "queued" : known==="later" ? "scheduled" : "unresolved"});
+  }
   if (state) editorStates.set(m.id, state);
-  const st = { text, why, state, suggested, offerTs, files: acceptsFiles(m) ? savedDraft(m)?.files || [] : [] };
+  const st = { text, why, state, suggested, offerTs, files: acceptsFiles(m) && !away ? saved?.files || [] : [] };
   composing.set(m.id, st);
   if (focus) focusId = m.id;
+}
+
+const fieldEmpty = (m, st) => !!st && !replyBody(st.text,m).trim() && !st.files?.length && !st.uploading;
+function fillReply(m, text, files, pendingRid) {
+  const st = composing.get(m.id);
+  saveDraft(m,text,pendingRid,files);
+  if (!st) return;
+  st.text=text;st.files=files;st.suggested=false;st.state?.edit(text);
+  st.box?.set({text:replyBody(text,m),files});
+}
+// Refused: its words return to the field they were sent from, unless the owner is already writing the next reply there.
+function returnRefused(m, rid) {
+  const saved=m && savedDraft(m);
+  if (saved?.pendingRid===rid && fieldEmpty(m,composing.get(m.id))) fillReply(m,saved.text,saved.files || [],rid);
 }
 
 // Черновик хаба — только в поле ответа (как натив fill/discard): закрытое владельцем поле
@@ -2003,7 +2062,7 @@ function draftToField(m) {
 }
 
 function beginEditing(m, st) {
-  if (!st.state || st.started) return;
+  if (!st.state || st.started || st.state.queued()) return;   // behind a reply on its way no hold is needed
   st.started = true;
   const token = st.state.token;
   if (token?.held && token.holder === st.state.editor && !st.state.needsHold) return;
@@ -2015,12 +2074,12 @@ function beginEditing(m, st) {
 async function confirmEditor(m, st, action = "hold") {
   try {
     const current=msgs.get(m.id);
-    if (!current || composing.get(m.id)!==st || draftKey(current)!==draftKey(m) || current.post!==m.post)
+    if (!current || composing.get(m.id)!==st || draftKey(current)!==draftKey(m) || !samePost(current,m))
       throw Error("The conversation changed. Reopen this editor before continuing.");
     st.state.observe(current);
     const q = st.state.hold(requestId(), current.inbox, action);
     st.closing = action === "release";
-    if (!(await mark(q.kind, q))) st.error = "Editor confirmation is pending. Your draft is retained.";
+    if (!(await mark(q.kind, q)) && !st.state.queued()) st.error = "Could not reach the Inbox service. Your draft is retained.";
   } catch (e) { st.error = e.message; }
   paint();
 }
@@ -2037,13 +2096,10 @@ async function resendStale(id) {
     if (!m || !st || st.state!==state || old.state==="ok") throw Error("The conversation changed. Reopen this editor before continuing.");
     if (state.needsHold || !state.token?.held || state.token.holder!==state.editor) {
       const q=state.hold(requestId(), state.token);
-      if (!(await mark(q.kind, q))) { if (state.control?.rid===q.rid) state.control=null; throw Error("Editor confirmation is pending. Your draft is retained."); }
-      const deadline=Date.now()+10000;
-      while (state.control && !state.error && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,50));
+      if (!(await mark(q.kind, q))) { if (state.control?.rid===q.rid) state.control=null; throw Error("Could not reach the Inbox service. Your draft is retained."); }
       if (state.error) throw Error(state.error);
-      if (state.control) throw Error("Editor confirmation is still pending. Your draft is retained; try again when it arrives.");
     }
-    if (editorStates.get(id)!==state || msgs.get(id)?.post!==m.post) throw Error("The conversation changed. Reopen this editor before continuing.");
+    if (editorStates.get(id)!==state || !samePost(msgs.get(id),m)) throw Error("The conversation changed. Reopen this editor before continuing.");
     let q=state.resend(requestId());
     if (old.archive) q=boundedRequest({...q,archive:true,archive_ids:old.archive_ids});
     // Local admission moves from the refused rid to its replacement; the draft keeps the same text.
@@ -2052,35 +2108,40 @@ async function resendStale(id) {
     if (saved?.pendingRid===r.replaces) saveDraft(m, saved.text, q.rid, saved.files);
     sends.delete(r.replaces);detachedSends.add(r.replaces);
     try { await retainReply(m, q); }
-    catch (e) { if (state.delivery?.rid===q.rid) state.delivery=null; sends.set(r.replaces,{...old,id,state:"fail",error:e.message});detachedSends.delete(r.replaces); throw e; }
-    let accepted=false;try {accepted=await mark(q.kind,q);}catch { /* The request may already have arrived. */ }
-    if (!accepted && !["ok","later"].includes(sends.get(q.rid)?.state)) {
-      if (sends.get(q.rid)?.state==="wait") sends.set(q.rid,{...sends.get(q.rid),state:"unresolved"});
-      replyNotice(st,UNKNOWN_REPLY_NOTICE);
-    }
+    catch (e) { state.drop(q.rid); sends.set(r.replaces,{...old,id,state:"fail",error:e.message});detachedSends.delete(r.replaces); throw e; }
+    let accepted=false;try {accepted=await postReply(m,q);}catch { /* The request may already have arrived. */ }
+    if (!accepted) unposted(q.rid);
   } catch (e) {
     state.giveUp(e.message);
     if (sends.has(r.replaces) || !detachedSends.has(r.replaces)) {
       sends.set(r.replaces,{...old,id,state:"fail",error:e.message});
       await settlePendingReply(m, r.replaces);
+      returnRefused(m, r.replaces);
     }
     if (st) { st.error=state.error; st.started=false; }
   } finally { resendStale.busy.delete(id); paint(); }
 }
 
-async function waitForEditor(m, st, revision) {
+// Before a request leaves the editor. A reply (sending) waits only for a private revision or an automatic resend of the
+// same editor, never for its hold: the collector reads both in order. revision null — newer typing is the next reply.
+async function waitForEditor(m, st, revision, sending=false) {
   const deadline=Date.now()+10000;
   do {
-    const current=msgs.get(m.id);
+    const current=msgs.get(m.id),state=st.state;
     if (composing.get(m.id)!==st || !st.root?.isConnected || !st.root.getClientRects().length || st.closing ||
-        !current || draftKey(current)!==draftKey(m) || current.post!==m.post ||
-        st.state?.revision!==revision)
+        !current || draftKey(current)!==draftKey(m) || !samePost(current,m) ||
+        revision!==null && state?.revision!==revision)
       throw Error("The draft or conversation changed. Review it before trying again.");
-    if (!st.state?.control) { st.state?.ready();return; }
-    if (st.state.error) throw Error(st.state.error);
+    if (!state) return;
+    if (sending && !state.retry && !state.control?.revision && state.control?.action!=="takeover") return state.canSend();
+    if (!state.control && !state.retry) {
+      if (!state.queued() && !state.error && state.needsHold && !st.started) beginEditing(m,st);   // the message was edited meanwhile
+      if (!state.control) return state.ready();
+    }
+    if (state.error) throw Error(state.error);
     await new Promise(resolve=>setTimeout(resolve,50));
   } while (Date.now()<deadline);
-  throw Error("Editor confirmation is still pending. Your draft is retained; try again when it arrives.");
+  throw Error("The Inbox service did not answer. Your draft is retained.");
 }
 
 function replyLayout(st) {
@@ -2118,7 +2179,7 @@ function sharedReply(m, st) {
     takeover.hidden = true;
     const optionsBody=st.options=el("div","tm-draft-options");
     const discard=st.discard=button("","quiet tm-discard",()=>{
-      if(st.state?.control || st.state?.delivery)return;
+      if(st.state?.control)return;
       st.text="";st.files=[];st.suggested=false;st.why="";st.error="";saveDraft(m,"",null,[]);
       if(st.state){st.state.edit("");st.state.proposal=null;}
       st.box.set({text:"",files:[]});paint();
@@ -2242,17 +2303,15 @@ function sharedReply(m, st) {
         if(sendAt && (!Number.isFinite(Date.parse(sendAt)) || Date.parse(sendAt)<=Date.now()))return {error:"Choose a future time before scheduling this reply."};
         if (attachments?.length && !acceptsFiles(msgs.get(m.id))) return { error: "This destination accepts text only." };
         if (attachments?.length>10) return { error: "Attach up to 10 files per reply." };
-        if (deliveryPending(m)) {
-          // Pending delivery belongs to this plugin. Keep it out of the shared
-          // composer's persistent transport error so a receipt can settle it.
-          replyNotice(st,PENDING_REPLY_NOTICE);paint();return {};
-        }
-        const revision=st.state?.revision;
+        // One press: the reply leaves the field and shows in the conversation; what is typed from here on is the next one.
+        const typed=()=>!fieldEmpty(m,st);
+        st.text="";st.files=[];st.suggested=false;st.error="";st.offerTs=latestDraft(m)?.ts;st.state?.edit("");
+        if(st.state?.needsHold && !st.state.control)st.started=false;
         beginEditing(m, st);
         let q;
-        if (guardedReply(msgs.get(m.id)) && !st.state) return { error: "Reopen this editor using the current conversation." };
         try {
-          await waitForEditor(m,st,revision);
+          if (guardedReply(msgs.get(m.id)) && !st.state) throw Error("Reopen this editor using the current conversation.");
+          await waitForEditor(m,st,null,true);
           if(!msgs.get(m.id) || pendingReplyKey(msgs.get(m.id))!==pendingReplyKey(m))throw Error("Reopen this editor using the current conversation.");
           if(archiveIds && !archiveSupported)throw Error("Send and Archive is unavailable. Refresh Inbox or choose Send now.");
           if(sendAt && Date.parse(sendAt)<=Date.now())throw Error("Choose a future time before scheduling this reply.");
@@ -2262,34 +2321,31 @@ function sharedReply(m, st) {
             if(JSON.stringify(q).length>1900)throw Error("This reply and archive selection are too large. Shorten the reply or choose Send now.");
             boundedRequest(q);
           }
-          if (!saveDraft(m,text,q.rid,attachments || [])) {
-            // No transport has run: release only this unsent local claim, so
-            // restoring storage can retry without a phantom pending delivery.
-            if (st.state?.delivery?.rid===q.rid) st.state.delivery=null;
+          if (!(typed() ? saveDraft(m,st.text,null,st.files) : saveDraft(m,text,q.rid,attachments || [])))
             throw Error("Could not save this reply before sending. Keep this page open and try again.");
+          const {duplicate}=await retainReply(m,q) || {};
+          if (duplicate) {
+            st.state?.drop(q.rid);
+            if (savedDraft(m)?.pendingRid===q.rid) saveDraft(m,text,duplicate,attachments || []);
+            paint();return {};
           }
-          await retainReply(m,q);
         }
         catch (e) {
-          if(q && st.state?.delivery?.rid===q.rid)st.state.delivery=null;
+          // No transport has run: release only this unsent local claim.
+          if(q)st.state?.drop(q.rid);
           // The shared composer restores the attempted reply before any text typed while waiting.
           // Persist that same recovery, so a reload cannot lose either unsent edit.
-          st.text=text+(st.state?.revision!==revision && st.text ? "\n"+st.text : "");
-          saveDraft(m,st.text);st.state?.edit(st.text);
+          st.text=text+(replyBody(st.text,m).trim() ? "\n"+st.text : "");st.files=[...(attachments || []),...st.files];
+          saveDraft(m,st.text,null,st.files);st.state?.edit(st.text);
           return { error: e.message };
         }
-        st.text = text; st.files=attachments || [];
-        if (st.error==="This browser could not save the draft. Keep this page open.") st.error="";
         if(archiveIds)advance.acted([conversationKey(m)]);   // leaves with the receipt: the next conversation opens then
-        let accepted=false;try {accepted=await mark(q.kind,q);}catch { /* The original request may already have arrived. */ }
-        if (!accepted && !["ok","later"].includes(sends.get(q.rid)?.state)) {
-          if(sends.get(q.rid)?.state==="wait")sends.set(q.rid, { ...sends.get(q.rid), state: "unresolved" });
-          replyNotice(st,UNKNOWN_REPLY_NOTICE);
-          paint();return {};
-        }
+        paint();
+        let accepted=false;try {accepted=await postReply(m,q);}catch { /* The original request may already have arrived. */ }
+        if (!accepted) unposted(q.rid);
         paint(); return {};
       },
-      onSent() { if (composing.get(m.id) === st) box.set({text:replyBody(st.text,m),...(!st.uploading ? {files:st.files} : {})}); },
+      onSent() { /* the core emptied the field at the press; what is in it now is the next reply */ },
     });
     // The shared core's leading slot uses .bar; the original fork uses
     // .composer-actions. Keep this host-specific layout on the owned reply only.
@@ -2305,7 +2361,7 @@ function sharedReply(m, st) {
     const close = button(T("Закрыть ответ","Close editor"), "quiet", () => {
       dismissDraft(m);
       const menu=optionsBody.closest('.tm-conversation-options');if(menu)menu.open=false;
-      if (st.state && (st.started || st.state.token?.holder === st.state.editor)) confirmEditor(m, st, "release");
+      if (st.state && !st.state.queued() && (st.started || st.state.token?.holder === st.state.editor)) confirmEditor(m, st, "release");
       else { composing.delete(m.id); paint(); }
     });
     optionsBody.append(close);
@@ -2403,7 +2459,7 @@ function sharedReply(m, st) {
   replyLayout(st);
   const state = st.state, p = state?.proposal;
   if (st.signatureNode) { st.signatureNode.textContent = signature.replace(/_([^_]+)_/g, "$1"); st.signatureNode.hidden = !(native && signature && m.sign); }
-  st.discard.hidden=!(replyBody(st.text,m).trim() || st.files?.length || st.uploading);st.discard.disabled=!!(state?.control || state?.delivery);
+  st.discard.hidden=!(replyBody(st.text,m).trim() || st.files?.length || st.uploading);st.discard.disabled=!!state?.control;
   if (st.proposal) {
     st.proposal.dataset.rid = p?.rid || "";
     const sig = JSON.stringify([p, state.revision]);
@@ -2435,7 +2491,6 @@ function sharedReply(m, st) {
 async function sendReply(m, text) {
   text = text.trim();
   if (!text) return;
-  if (deliveryPending(m)) { error="A reply is awaiting confirmation. Your draft is retained.";paint();return; }
   if (guardedReply(m)) { openCompose(m, text); return; }
   const rid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   if (!saveDraft(m,text,rid)) {
@@ -2444,13 +2499,15 @@ async function sendReply(m, text) {
     paint();return;
   }
   const q={kind:"send",id:m.id,rid,text,...(m.target ? {target:m.target} : {})};
-  try {await retainReply(m,q);}catch(e){saveDraft(m,text);error=e.message;paint();return;}
+  let duplicate;
+  try {({duplicate}=await retainReply(m,q) || {});}catch(e){saveDraft(m,text);error=e.message;paint();return;}
+  if (duplicate) saveDraft(m,text,duplicate);
   composing.delete(m.id);
   error = "";
   paint();
-  let accepted=false;try {accepted=await mark("send",q);}catch { /* Keep the uncertain original request. */ }
-  if (!accepted && sends.get(rid)?.state === "wait")
-    sends.set(rid, { ...sends.get(rid), state: "unresolved", error: "Submission is awaiting confirmation. Your draft is retained." });
+  if (duplicate) return;
+  let accepted=false;try {accepted=await postReply(m,q);}catch { /* Keep the uncertain original request. */ }
+  if (!accepted) unposted(rid);
   paint();
 }
 
@@ -2482,7 +2539,7 @@ function composer(m) {
 }
 
 // ответ можно отправить, если процесс знает, куда (reply) и мы туда ещё не ответили
-const canReply = (m) => (!!m.reply || replyOk.has(m.id)) && !isArchived(m) && (hasOwnerDraft(m) || (!sentOk(m.id) && !answered.has(m.id)));
+const canReply = (m) => (!!m.reply || replyOk.has(m.id)) && !isArchived(m) && (hasOwnerDraft(m) || replyUnsettled(m) || failedAfter(m) || (!sentOk(m.id) && !answered.has(m.id)));
 
 // Черновик хаба: сам текст, затем строка `---` и заметка владельцу («Почему: …»). Делим по последней такой строке;
 // заметка показывается рядом, в поле правки и в отправку идёт только текст (владелец 13.10: «когда редактируешь,
@@ -2535,7 +2592,7 @@ function reshapeCompose(m) {
 
 function carryCompose(m, old) {
   const st = old && composing.get(old.id);
-  if (!m || !st || hasOwnerDraft(old) || st.files?.length || st.uploading || st.state?.control || st.state?.delivery) return;
+  if (!m || !st || hasOwnerDraft(old) || st.files?.length || st.uploading || st.state?.control || deliveryPending(old)) return;
   if (!st.suggested && replyBody(st.text, old).trim()) return;
   composing.delete(old.id); editorStates.delete(old.id);
   if (!composing.has(m.id) && canReply(m)) openCompose(m, undefined, "", false);
@@ -2589,7 +2646,7 @@ async function askDraft(m) {
 
 // новый черновик хаба приходит в открытое поле, только если там прежний нетронутый совет или пусто
 function adoptOffer(m, st, latest) {
-  if (st.offerTs === latest.ts || st.files?.length || st.uploading || st.state?.control || st.state?.delivery) return;
+  if (st.offerTs === latest.ts || st.files?.length || st.uploading || st.state?.control || deliveryPending(m)) return;
   if (!st.suggested && replyBody(st.text, m).trim()) return;
   const offer = hubOffer(m);
   // совет-реакция в поле не идёт: её ставит «Поставить 👍» (I-12); пояснение — как к любому совету
@@ -2624,8 +2681,8 @@ function recoverableReply(m,rid) {
   const current=msgs.get(m.id), x=sends.get(rid);
   if(!replyReplay || !current || pendingReplyKey(current)!==pendingReplyKey(m) || !x ||
      x.id!==m.id || !(x.state==="unresolved" || replyLate(x)))return null;
-  const q=pendingReply(current)?.q;
-  if(!q || q.rid!==rid || !q.rid || typeof q.target!=="string" || !q.target || q.target!==current.target ||
+  const q=pendingRow(current,rid)?.q;
+  if(!q || !q.rid || typeof q.target!=="string" || !q.target || q.target!==current.target ||
      guardedReply(current) && (!q.inbox?.version || q.inbox.version!==current.inbox?.version))return null;
   try { return boundedRequest(q); } catch { return null; }
 }
@@ -2639,7 +2696,7 @@ async function retryOriginalReply(m,rid) {
     // Replay may submit a request that never reached the collector. Keep its
     // entire saved payload and rid; the editable draft is never consulted.
     const result=await Promise.race([hub.postFeed(JSON.stringify(q)),new Promise(resolve=>{
-      timer=setTimeout(()=>resolve({error:"Confirmation is still pending. Retry the original reply when connected."}),10000);
+      timer=setTimeout(()=>resolve({error:"Could not reach the Inbox service. Your original reply is retained."}),10000);
     })]);
     if(result?.error)attempt.error=result.error;
   } catch { attempt.error="Could not reach the Inbox service. Your original reply is retained."; }
@@ -2650,19 +2707,23 @@ async function retryOriginalReply(m,rid) {
   }
 }
 
-function hasReplyToResume(m) {
+// The saved draft continues this reply, unless it only remembers the words of another one already sent.
+function hasReplyToResume(m,rid) {
   const draft=savedDraft(m);
-  return !!(draft?.text.trim() || draft?.files?.length);
+  return !!(draft?.text.trim() || draft?.files?.length) && (!draft.pendingRid || !rid || draft.pendingRid===rid);
 }
+// The same words are already on their way or delivered: repeating the refused copy would send them twice.
+const repeatedReply=(m,x)=>[...sends.values()].some(y=>y!==x && y.id===m.id && y.mine && y.state!=="fail" && y.ts>=x.ts && y.text===x.text &&
+  JSON.stringify(filePaths(y.files))===JSON.stringify(filePaths(x.files)));
 
 function failedReply(m,rid) {
   const current=msgs.get(m.id),x=sends.get(rid);
-  if(!current || pendingReplyKey(current)!==pendingReplyKey(m) || current.post!==m.post ||
+  if(!current || pendingReplyKey(current)!==pendingReplyKey(m) || !samePost(current,m) ||
      !x || x.id!==m.id || x.state!=="fail" || !x.mine || typeof x.text!=="string" ||
-     (x.target || "")!==(current.target || "") || x.inbox?.version && x.inbox.version!==current.inbox?.version)
+     (x.target || "")!==(current.target || "") || x.inbox?.version && x.inbox.version!==current.inbox?.version && !(x.sourceAt && x.sourceAt===current.at))
     throw Error("The failed reply or conversation changed. Reopen it before retrying.");
   if(!canReply(current))throw Error("This conversation is no longer available for a reply.");
-  const files=(x.files || []).map(f=>typeof f==='string' ? f : f?.path);
+  const files=filePaths(x.files);
   if(files.some(f=>typeof f!=='string' || !f) || files.length>10)throw Error("The original attachments are unavailable.");
   if(files.length && !acceptsFiles(current))throw Error("Attachments are currently unavailable. Reopen this conversation before retrying.");
   if(!x.text.trim() && !files.length)throw Error("The original reply is unavailable.");
@@ -2676,7 +2737,7 @@ async function retryFailedReply(m,rid) {
   let q,st,transport;
   try {
     const {current,x,files}=failedReply(m,rid);
-    if(deliveryPending(current))throw Error(PENDING_REPLY_NOTICE);
+    if(repeatedReply(current,x))throw Error("This reply is already on its way.");
     const original=JSON.stringify([x.text,files]);
     if(guardedReply(current)) {
       if(hub.capabilities?.composerTransport!==1)throw Error("Open the current Inbox editor to retry this reply.");
@@ -2684,29 +2745,30 @@ async function retryFailedReply(m,rid) {
       st=composing.get(current.id);
       if(!st?.state)throw Error("Reopen this editor using the current conversation.");
       st.state.observe(current);
-      if(!st.state.control && !st.state.delivery){st.state.needsHold=true;st.started=false;}
+      if(!st.state.control && !st.state.queued()){st.state.needsHold=true;st.started=false;}
     }
     const revision=st?.state.revision;
     paint();
-    if(st){beginEditing(current,st);await waitForEditor(current,st,revision);}
+    if(st){beginEditing(current,st);await waitForEditor(current,st,revision,true);}
     const validate=()=>{
       const live=failedReply(m,rid);
       if(view!==JSON.stringify([location.hash,tab,src,dmPerson]) || !ui.root?.checkVisibility() ||
          JSON.stringify([live.x.text,live.files])!==original ||
          st && (composing.get(m.id)!==st || st.state.revision!==revision || !st.root?.checkVisibility() || st.closing))
         throw Error("The draft or conversation changed. Review it before retrying.");
-      if(deliveryPending(live.current))throw Error(PENDING_REPLY_NOTICE);
+      if(repeatedReply(live.current,live.x))throw Error("This reply is already on its way.");
     };
     validate();
     q=st ? st.state.send(requestId(),x.text,{target:current.target})
       : boundedRequest({kind:"send",id:current.id,rid:requestId(),text:x.text,...(current.target ? {target:current.target} : {}),...(files.length ? {files} : {})});
-    await retainReply(current,q,{validate,retryOf:rid,onRetained:()=>{transport=mark(q.kind,q);paint();}});
+    await retainReply(current,q,{validate,retryOf:rid,onRetained:()=>{transport=postReply(current,q);}});
+    // The field still showed the refused words: they are on their way again.
+    if(savedDraft(current)?.pendingRid===q.rid && composing.get(current.id)?.text===x.text)fillReply(current,"",[],null),saveDraft(current,x.text,q.rid,x.files?.length ? filePaths(x.files).map(path=>({path,name:path.split("/").pop()})) : []);
+    paint();
     let accepted=false;try {accepted=await transport;}catch {}
-    if(!accepted && sends.get(q.rid)?.state==="wait") {
-      sends.set(q.rid,{...sends.get(q.rid),state:"unresolved",error:UNKNOWN_REPLY_NOTICE});
-    }
+    if(!accepted)unposted(q.rid);
   } catch(e) {
-    if(q && st?.state.delivery?.rid===q.rid)st.state.delivery=null;
+    if(q)st?.state?.drop(q.rid);
     restorePendingReply(msgs.get(m.id));
     attempt.error=e.message;
   } finally {attempt.busy=false;paint();}
@@ -2719,26 +2781,32 @@ function editFailedReply(m, x) {
   }
   // A closed editor can still own a newer durable draft and attachments.
   // Recover that draft together; never replace only its text with an old attempt.
-  if(composing.has(current.id)) { focusId=current.id;paint();return; }
-  openCompose(current,hasReplyToResume(current) ? undefined : x.text);
+  const st=composing.get(current.id);
+  if(st) {
+    if(fieldEmpty(current,st))fillReply(current,x.text,acceptsFiles(current) ? filePaths(x.files).map(path=>({path,name:path.split("/").pop()})) : [],null);
+    focusId=current.id;paint();return;
+  }
+  openCompose(current,hasReplyToResume(current,x.rid) ? undefined : x.text);
 }
 
+function replyStateText(x) {
+  return x.state === "ok" ? T("отправлено","sent") : x.state === "fail" ? `${T("не отправлено","not sent")}: ${x.error}`
+    : x.state === "unresolved" ? x.error || T("доставка не подтверждена","delivery is not confirmed")
+    : x.state === "later" ? `${T("отправится","sends")} ${new Date(x.at).toLocaleString(T("ru","en-GB"), { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}`
+    : queuedBehind(x) ? T("в очереди","queued","en cola")
+    : replyLate(x) ? T("плагин не ответил — проверьте, что он запущен","the plugin did not answer — check that it is running") : T("отправляю…","sending…");
+}
 function sentBlock(m, rid, x) {
   const d = el("div", "tm-mine tm-mine-" + x.state);
   const chat=m.src!=="email";
   d.classList.toggle("tm-sent-chat",chat);
-  const late = replyLate(x);
-  const stateText = x.state === "ok" ? T("отправлено","sent") : x.state === "fail" ? `${T("не отправлено","not sent")}: ${x.error}`
-    : x.state === "unresolved" ? x.error || T("Доставка не подтверждена. Черновик сохранён.","Delivery needs reconciliation. Your draft is retained.")
-    : x.state === "later" ? `${T("отправится","sends")} ${new Date(x.at).toLocaleString(T("ru","en-GB"), { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}`
-    : late ? T("плагин не ответил — проверьте, что он запущен","the plugin did not answer — check that it is running") : T("отправляю…","sending…");
   // Successful owner replies match native: status then age. Automatic replies still name the Hub.
   const sent = x.state === "ok";
   const by = el("div", "tm-draft-by", sent
     ? (x.mine ? T("Отправлено ", "Sent ") : T("Хаб · Отправлено ", "Hub · Sent "))
     : x.mine ? T("Ты · ","You · ") : T("Хаб · ","Hub · "));
   by.append(stamp(sent ? x.deliveredTs ?? x.ts : x.ts));
-  if (!sent) by.append(` · ${stateText}`);
+  if (!sent) by.append(` · ${replyStateText(x)}`);
   const body=replyText(el,x.text || "");
   if (chat) {
     const icon=nativeIcon(x.state==="ok" ? "double-tick" : x.state==="fail" ? "warning" : "clock");icon.setAttribute("aria-hidden","true");
@@ -2759,15 +2827,15 @@ function sentBlock(m, rid, x) {
     retry.disabled=!!attempt?.busy;d.append(retry);
     if(attempt?.error) { const problem=el("p","tm-retry-error",attempt.error);problem.setAttribute("role","status");d.append(problem); }
   }
-  if ((x.state === "fail" || late)) {
+  if ((x.state === "fail" || replyLate(x))) {
     const a = el("div", "tm-acts");
     if(chat && x.state==="fail" && x.mine && canReply(m) && typeof x.text==="string" && (x.text.trim() || x.files?.length)) {
       const attempt=replyRecoveries.get(rid),retry=button(attempt?.busy ? T("Повторяю…","Retrying…") : T("Повторить","Retry"),"quiet tm-retry-failed",()=>retryFailedReply(m,rid),T("Повторить: ","Retry: ")+personName(m.from));
-      retry.disabled=!!attempt?.busy || deliveryPending(m);a.append(retry);
+      retry.disabled=!!attempt?.busy || repeatedReply(m,x);a.append(retry);
       if(attempt?.error){const problem=el("p","tm-retry-error",attempt.error);problem.setAttribute("role","status");d.append(problem);}
     }
-    const editLabel=hasReplyToResume(m) ? T("Продолжить черновик", "Resume draft") : T("Править ответ", "Edit reply");
-    if(!composing.has(m.id))a.append(button(editLabel, "", () => editFailedReply(m, x), `${editLabel}: ${personName(m.from)}`));
+    const editLabel=hasReplyToResume(m,rid) ? T("Продолжить черновик", "Resume draft") : T("Править ответ", "Edit reply");
+    if(!composing.has(m.id) || x.state==="fail" && fieldEmpty(m,composing.get(m.id)))a.append(button(editLabel, "", () => editFailedReply(m, x), `${editLabel}: ${personName(m.from)}`));
     if(a.childElementCount)d.append(a);
   }
   return d;
@@ -3500,13 +3568,16 @@ function build(root) {
       onChange(text) { promptState.text = text; },
       async send() {
         if (inboxProtocol?.version !== 1) return { error: "The Inbox service needs an update before accepting this instruction." };
-        if (promptState.rid) return { error: "Your instruction is awaiting confirmation." };
-        promptState.rid = requestId(); promptState.status = "Queued for Inbox review.";
+        // The same words whose first request got no answer keep its rid: the collector takes them once.
+        const again = promptState.unposted?.text === promptState.text && promptState.unposted.rid;
+        promptState.rid = again || requestId(); promptState.status = "Queued for Inbox review.";
         let q;
         try { q = boundedRequest({ kind: "manage", rid: promptState.rid, text: promptState.text }); }
         catch (e) { promptState.rid = null; promptState.status = ""; return { error: e.message }; }
-        const r = await hub.postFeed(JSON.stringify(q));
-        if (r.error) return { error: "Submission is awaiting confirmation. Your instruction is retained." };
+        promptState.unposted = q;
+        const r = await hub.postFeed(JSON.stringify(q)).catch(() => ({ error: true }));
+        if (r.error) { promptState.status = ""; return { error: "Could not reach the Inbox service. Your instruction is retained." }; }
+        promptState.unposted = null;
         paint(); return {};
       },
       onSent() { input.set({text:promptState.text}); },
@@ -3617,7 +3688,7 @@ function releaseHold(m, editor, keepalive = false) {
 const editorOnScreen = (id) => {
   const st = composing.get(id);
   if (!st?.state) return false;
-  if (st.closing || st.state.control || st.state.delivery || st.state.retry) return true;   // a request is in flight
+  if (st.closing || st.state.control || st.state.queued() || st.state.retry) return true;   // a request is in flight
   return !!st.root?.isConnected && st.root.getClientRects().length > 0;
 };
 function holdSweep(now = Date.now()) {
@@ -3686,7 +3757,7 @@ export default function register(h) {
   pollTimer = setInterval(() => { if (!offline && loaded && document.visibilityState === "visible" && ui?.root.checkVisibility()) recheck(); }, 15000);
   window.addEventListener("pagehide", leavePage);
   // a page restored from the back/forward cache lost its holds in pagehide: the open editors take a fresh one on typing
-  window.addEventListener("pageshow", (e) => { if (e.persisted) for (const st of composing.values()) if (st.state && !st.state.control && !st.state.delivery) { st.state.needsHold = true; st.started = false; } });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) for (const st of composing.values()) if (st.state && !st.state.control && !st.state.queued()) { st.state.needsHold = true; st.started = false; } });
   if (holdTimer !== null) clearInterval(holdTimer);
   holdTimer = setInterval(holdSweep, holdGuard.BEAT_MS);
   registerView();

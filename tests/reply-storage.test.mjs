@@ -9,6 +9,7 @@ for (const [file,name] of [['provider-read','providerReadState'],['read-state','
 }
 Object.assign(dependencies,await import('data:text/javascript,'+encodeURIComponent(readFileSync('web/conversation-chain.js','utf8'))));   // цепочка переписки
 Object.assign(dependencies,await import('data:text/javascript,'+encodeURIComponent(readFileSync('web/open-target.js','utf8'))));   // feedMessage/oldMessage: main.js строит сообщение ленты там
+Object.assign(dependencies,await import('data:text/javascript,'+encodeURIComponent(readFileSync('web/editor-state.js','utf8'))));
 Object.assign(dependencies,await import('data:text/javascript,'+encodeURIComponent(readFileSync('web/list-advance.js','utf8'))));   // правило «открыть следующую» (list-advance.js)
 let blocked=true;
 const values=new Map(), requests=[];
@@ -32,8 +33,11 @@ assert.equal(requests[0].text,'Exact unsent reply');
 assert.equal(requests[0].target,'synthetic-target');
 assert.equal(ctx.test.savedDraft(message).pendingRid,requests[0].rid);
 assert.equal(JSON.parse([...values.values()][0]).pendingRid,requests[0].rid);
-await ctx.test.sendReply(message,'Do not duplicate');
-assert.equal(requests.length,1);
+await ctx.test.sendReply(message,'Exact unsent reply');
+assert.equal(requests.length,1,'A second press of the same reply sends nothing');
+await ctx.test.sendReply(message,'And the next one');
+assert.equal(requests.length,2,'The next reply does not wait for the first one');
+assert.equal(requests[1].after,requests[0].rid);
 console.log('Fallback reply admission refuses unsaved requests, retains text and retries once after storage recovery.');
 
 ctx.test.setHub({snapshot:()=>({sessions:[]}),postFeed:async()=>({error:'Hub unavailable.'})});
