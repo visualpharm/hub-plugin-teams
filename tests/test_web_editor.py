@@ -432,7 +432,7 @@ class InboxWebAcceptance(PageInChrome):
         # Exercise the real confirmation deadline, without altering the clock
         # used by delivery age, journal order, or the editor state machine.
         self.page({'sleep':10200})
-        self.assertTrue(self.page({'until':"document.querySelector('.tm-retry-error')?.textContent.includes('still pending') && !document.querySelector('.tm-retry-failed').disabled"})[-1]['until'])
+        self.assertTrue(self.page({'until':"document.querySelector('.tm-retry-error')?.textContent.includes('did not answer') && !document.querySelector('.tm-retry-failed').disabled"})[-1]['until'])
         self.assertEqual(self.non_history_actions(),[])
         self.assertFalse(self.page({'eval':"Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})[-1]['eval'])
         self.acknowledge(hold)
@@ -442,7 +442,7 @@ class InboxWebAcceptance(PageInChrome):
         self.assertNotEqual(fresh['rid'],hold['rid']);self.acknowledge(fresh,settled=False)
         retry=self.queued('send');self.assertEqual(retry['text'],old['text']);self.assertEqual(retry['inbox'],self.token)
 
-    def test_different_failed_rows_cannot_admit_concurrent_retries(self):
+    def test_different_failed_rows_retried_together_queue_behind_each_other(self):
         old=self.failed_external_reply()
         other={**old,'rid':'second-definitive-failure','text':'Another failed reply'}
         self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(other))
@@ -452,13 +452,17 @@ class InboxWebAcceptance(PageInChrome):
         self.page({'eval':"window.__lock=navigator.locks.request.bind(navigator.locks);window.__admissions=[];navigator.locks.request=(name,fn)=>new Promise((resolve,reject)=>__admissions.push(()=>__lock(name,fn).then(resolve,reject)));[...document.querySelectorAll('.tm-retry-failed')].forEach(b=>b.click());true"})
         self.assertTrue(self.page({'until':"__admissions.length===2"})[-1]['until'])
         self.page({'eval':"navigator.locks.request=__lock;__admissions.forEach(admit=>admit());true"})
-        retry=self.queued('send')
-        self.assertIn(retry['text'],(old['text'],other['text']))
-        self.assertNotIn(retry['rid'],(old['rid'],other['rid']))
-        self.assertTrue(self.page({'until':"!!document.querySelector('.tm-retry-error') && [...document.querySelectorAll('.tm-retry-failed')].every(b=>b.disabled)"})[-1]['until'])
+        sent=[];deadline=time.monotonic()+10   # both may be in one spool read
+        while len(sent)<2 and time.monotonic()<deadline:
+            sent+=[p for p in (json.loads(e['data']['text']) for e in self.spooled() if e['type']=='ext.post') if p.get('kind')=='send'];time.sleep(.02)
+        self.assertEqual(len(sent),2);first,second=sent
+        self.assertEqual({first['text'],second['text']},{old['text'],other['text']})
+        self.assertFalse({first['rid'],second['rid']}&{old['rid'],other['rid']})
+        self.assertEqual((first.get('after'),second['after']),(None,first['rid']))
+        self.assertTrue(self.page({'until':"[...document.querySelectorAll('.tm-retry-failed')].every(b=>b.disabled)"})[-1]['until'])
         self.assertEqual(self.non_history_actions(),[])
-        pending=self.page({'eval':"Object.entries(localStorage).filter(([k])=>k.startsWith('hub.inbox.pending.')).map(([,v])=>JSON.parse(v).q)"})[-1]['eval']
-        self.assertEqual(pending,[retry])
+        pending=self.page({'eval':"Object.entries(localStorage).filter(([k])=>k.startsWith('hub.inbox.pending.')).flatMap(([,v])=>{const p=JSON.parse(v);return [p.q,...p.next.map(x=>x.q)]})"})[-1]['eval']
+        self.assertEqual(pending,[first,second])
 
     def test_definitive_failure_survives_forgotten_outcome_after_retry_succeeds(self):
         old=self.failed_external_reply();self.edit('Newer draft must remain usable')
@@ -481,14 +485,16 @@ class InboxWebAcceptance(PageInChrome):
           {'eval':"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes('Synthetic telegram')).click();true"})
         self.assertTrue(self.page({'until':"document.querySelector('.tm-shared-compose textarea')?.value==='Newer draft must remain usable'"})[-1]['until'])
         self.assertEqual(self.page({'eval':"document.querySelectorAll('.tm-mine-unresolved').length"})[-1]['eval'],0)
-        # A genuinely unknown DIFFERENT request still blocks sending. A newer
-        # success must never erase uncertainty solely by conversation identity.
+        # A genuinely unknown DIFFERENT request stays unknown: a newer success must
+        # never erase uncertainty solely by conversation identity. It holds no new reply.
         fresh={**old,'rid':'independent-unknown-request','text':'Independent unknown reply'}
         self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(fresh))
         self.feed({'kind':'send_failed','id':fresh['id'],'rid':fresh['rid'],'target':fresh['target'],'unresolved':True,'error':'Independent outcome unknown'})
         self.assertTrue(self.page({'until':"!!document.querySelector('.tm-mine-unresolved')"})[-1]['until'])
         self.page({'mclick':'.tm-shared-compose button[type=submit]'})
-        self.assertTrue(self.page({'until':"document.body.innerText.includes('A reply is awaiting confirmation')"})[-1]['until'])
+        self.assertEqual(self.queued('send')['text'],'Newer draft must remain usable')
+        self.assertEqual(self.page({'eval':"document.querySelectorAll('.tm-mine-unresolved').length"})[-1]['eval'],1)
+        self.assertFalse(self.page({'eval':"document.body.innerText.includes('awaiting confirmation')"})[-1]['eval'])
         self.assertEqual(self.non_history_actions(),[])
 
     def test_receipt_first_success_survives_confirming_duplicate(self):
@@ -629,7 +635,7 @@ class InboxWebAcceptance(PageInChrome):
             self.assertEqual(retry['text'],'Corrected guarded reply')
             self.assertNotEqual(retry['rid'],original['rid'])
             self.assertEqual(retry['inbox'],self.token)
-            self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Corrected guarded reply')
+            self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'')   # its words are in the bubble
             self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(retry))
             self.feed({'kind':'send_failed','id':original['id'],'rid':original['rid'],'error':'Late old refusal'})
             self.assertEqual(self.non_history_actions(),[])
@@ -637,9 +643,10 @@ class InboxWebAcceptance(PageInChrome):
         self.feed({'kind':'send_failed','id':original['id'],'rid':original['rid'],'unresolved':True,'error':'Unknown outcome'})
         self.page({'wait':'Unknown outcome'})
         self.edit('Newer draft beside unresolved delivery')
-        self.page({'mclick':'.tm-shared-compose button[type=submit]'},{'sleep':150})
-        self.assertEqual(self.non_history_actions(),[])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Newer draft beside unresolved delivery')
+        self.page({'mclick':'.tm-shared-compose button[type=submit]'})
+        # The next reply is accepted and queues behind the unknown one; the collector decides whether it may go.
+        q=self.queued('send');self.assertEqual((q['text'],q['after']),('Newer draft beside unresolved delivery',original['rid']))
+        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'')
 
     def stale_send(self, text):
         self.seed_inbox();self.acknowledge(self.queued('draft_control'))
@@ -2954,17 +2961,43 @@ class InboxWebAcceptance(PageInChrome):
         self.assertEqual(self.page({'eval':"localStorage.getItem(__pendingKey)"})[-1]['eval'],'broken')
         self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Keep this newer draft')
 
-    def test_other_client_reply_confirmation_clears_only_owned_pending_notice(self):
+    def test_reply_queues_behind_another_clients_reply(self):
         self.seed_inbox(start_editing=False);self.open_external_source('telegram')
         self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps({'kind':'send','id':'external-telegram','rid':'other-client','text':'Reply from another client'}))
         self.assertTrue(self.page({'until':"document.querySelector('.tm-history')?.textContent.includes('Reply from another client')"})[-1]['until'])
         self.edit('Keep this local draft')
         self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"})
-        self.assertTrue(self.page({'until':"document.querySelector('.tm-shared-compose').innerText.includes('awaiting confirmation')"})[-1]['until'])
+        q=self.queued('send');self.assertEqual((q['text'],q['after']),('Keep this local draft','other-client'))
         self.feed({'kind':'sent','id':'external-telegram','rid':'other-client'})
         self.assertTrue(self.page({'until':"!!document.querySelector('.tm-mine-ok')"})[-1]['until'])
-        self.assertFalse(self.page({'eval':"document.querySelector('.tm-shared-compose').innerText.includes('awaiting confirmation')"})[-1]['eval'])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Keep this local draft')
+        got=self.page({'eval':"({waiting:document.querySelectorAll('.tm-mine-wait').length,text:document.querySelector('.tm-shared-compose textarea').value,notice:document.body.innerText.includes('awaiting confirmation')})"})[-1]['eval']
+        self.assertEqual(got,{'waiting':1,'text':'','notice':False})
+
+    def test_next_reply_is_accepted_while_the_first_is_on_its_way(self):
+        self.seed_inbox(start_editing=False);self.open_external_source('telegram',target='synthetic-target-a')
+        field="document.querySelector('.tm-shared-compose textarea').value"
+        self.edit('First reply');self.page({'mclick':'.tm-shared-compose button[type=submit]'});first=self.queued('send')
+        self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(first))
+        self.assertEqual(self.page({'eval':field})[-1]['eval'],'')
+        self.edit('Second reply');self.page({'mclick':'.tm-shared-compose button[type=submit]'});second=self.queued('send')
+        self.assertEqual((second['text'],second['after']),('Second reply',first['rid']))
+        shown="[...document.querySelectorAll('.tm-mine')].map(n=>[n.className.match(/tm-mine-(\\w+)/)[1],n.innerText.includes('в очереди')])"
+        self.assertEqual(self.page({'eval':field})[-1]['eval'],'')
+        self.assertEqual(self.page({'eval':shown})[-1]['eval'],[['wait',False],['wait',True]])
+        # Reload with the queue: both are still there, nothing is posted again.
+        self.page({'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},
+          {'until':"[...document.querySelectorAll('.tm-person')].some(n=>n.textContent.includes('Synthetic telegram'))"},
+          {'eval':"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes('Synthetic telegram')).click();true"})
+        self.assertTrue(self.page({'until':"document.querySelectorAll('.tm-mine').length===2"})[-1]['until'])
+        self.assertEqual(self.page({'eval':field})[-1]['eval'],'')
+        self.assertEqual(self.non_history_actions(),[])
+        self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(second))
+        self.feed({'kind':'sent','id':first['id'],'rid':first['rid'],'target':first['target']})
+        self.assertTrue(self.page({'until':"JSON.stringify("+shown+")==='[[\"ok\",false],[\"wait\",false]]'"})[-1]['until'])
+        # The second one is refused: it stays visible as not sent and its words are back in the field.
+        self.feed({'kind':'send_failed','id':second['id'],'rid':second['rid'],'target':second['target'],'error':'Synthetic refusal'})
+        self.assertTrue(self.page({'until':"!!document.querySelector('.tm-mine-fail') && "+field+"==='Second reply'"})[-1]['until'])
+        self.assertEqual(self.non_history_actions(),[])
 
     def test_pending_reply_notice_cannot_hide_draft_storage_failure(self):
         self.seed_inbox(start_editing=False);self.open_external_source('telegram');self.edit('Original reply')
@@ -2986,12 +3019,10 @@ class InboxWebAcceptance(PageInChrome):
           {'until':"!!window.__rejectSend"})
         q=self.page({'eval':'__original'})[-1]['eval']
         self.edit('Newer unsent reply');self.attach_synthetic_file('newer.txt')
-        self.page({'eval':'__rejectSend();true'},{'until':"document.querySelector('.tm-shared-compose').innerText.includes('Submission is awaiting confirmation')"})
+        self.page({'eval':'__rejectSend();true'},{'until':"!!document.querySelector('.tm-mine-unresolved')"})
         def retained():
             self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Newer unsent reply')
             self.assertEqual(self.page({'eval':"[...document.querySelectorAll('.tm-shared-compose .pchip')].map(n=>n.textContent.includes('newer.txt'))"})[-1]['eval'],[True])
-        retained()
-        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"},{'sleep':100})
         retained()
         self.feed({'kind':'sent','id':q['id'],'rid':q['rid'],'target':q['target']})
         self.assertTrue(self.page({'until':"!Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})[-1]['until'])
