@@ -125,10 +125,16 @@ def rebase(st, q):
         return q
     ctx = context(st,q['id'])
     now = store(st)['threads'].get(row['thread'])
-    if token.get('version') == ctx['version']:
-        return q
-    if token.get('version') in (row.get('edits') or []) and row.get('edits_thread') == now:
-        return {**q, 'inbox':{**ctx,'edit_version':token.get('edit_version')}, 'submitted':q.get('submitted') or token}
+    edited = token.get('version') in (row.get('edits') or []) and row.get('edits_thread') == now
+    if token.get('version') == ctx['version'] or edited:
+        # Our own counter moved under the reply (its editor's hold was confirmed, the hub wrote a draft): the owner's words
+        # stand. A conversation another client holds, or held when the token was taken, is left to check().
+        mine = q.get('editor') and all(not t.get('held') or t.get('holder') == q['editor'] for t in (token,ctx))
+        older = isinstance(token.get('edit_version'),int) and token['edit_version'] < ctx['edit_version']
+        if not edited and not (mine and older):
+            return q
+        return {**q, 'inbox':ctx if mine and older else {**ctx,'edit_version':token.get('edit_version')},
+                'submitted':q.get('submitted') or token}
     prior = claimed(st,q.get('after'))
     followup = row.get('followup') or {}
     if prior and prior['state'] == 'sent' and prior['id'] == q['id'] and followup.get('thread_version') == now \

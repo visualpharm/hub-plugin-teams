@@ -202,6 +202,31 @@ class Teams(unittest.TestCase):
         self.assertEqual([(p['kind'], p['state'], p['original_rid']) for p in out],
                          [('send_duplicate', 'sent', r) for r in ('one', 'two', 'three')])
 
+    def hold(self, editor):
+        return delivery.control(self.st, {'id': 'a', 'rid': 'hold-' + editor, 'action': 'hold', 'editor': editor,
+                                          'inbox': delivery.context(self.st, 'a')})
+
+    def test_a_reply_pressed_before_its_own_hold_was_confirmed_goes(self):
+        token = delivery.context(self.st, 'a')
+        self.hold('web-a')
+        out = self.send(self.ask('one', token), self.ask('two', token, after='one'))
+        self.assertEqual(self.sent, ['Text one', 'Text two'])
+        self.assertEqual([p['submitted_inbox'] for p in out if p['kind'] == 'sent'], [token, token])
+
+    def test_the_hold_and_an_edit_of_the_message_together_do_not_stop_the_reply(self):
+        token = delivery.context(self.st, 'a')
+        self.hold('web-a')
+        self.rows[0]['body']['content'] = 'Edited facts'
+        self.send(self.ask('one', token))
+        self.assertEqual(self.sent, ['Text one'])
+
+    def test_another_clients_hold_and_an_automatic_reply_still_keep_the_old_token_refused(self):
+        token = delivery.context(self.st, 'a')
+        self.hold('phone')
+        self.assertEqual(kinds(self.send(self.ask('one', token)), 'one'), ['send_blocked'])
+        self.assertEqual(delivery.rebase(self.st, self.ask('two', token, automatic=True))['inbox'], token)
+        self.assertEqual(self.sent, [])
+
     def test_without_the_queue_mark_or_with_a_newer_message_the_second_is_still_refused(self):
         token = delivery.context(self.st, 'a')
         out = self.send(self.ask('one', token), self.ask('two', token))

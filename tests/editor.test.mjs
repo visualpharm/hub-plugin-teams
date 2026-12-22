@@ -18,7 +18,17 @@ for (const kind of ['thread','media','msg','status']) {
 const e=start();assert.throws(()=>e.send('send','Hello'),/Confirm/);
 const hold=e.hold('hold');assert.equal(hold.editor,'web-tab');
 assert.equal(e.receive({kind:'draft_state',id:'other',rid:'hold',inbox:{...token,edit_version:1}}),false);
-assert.throws(()=>e.send('send','Hello'),/Wait/);
+{ // The owner's reply does not wait for this editor's own hold; a revision and a takeover still hold it back.
+  const early=start();early.hold('early-hold');
+  assert.equal(early.send('early','Hello').inbox.edit_version,0);
+  assert.equal(early.receive({kind:'draft_control_failed',id:'source',rid:'early-hold',error:'Unresolved delivery'}),true);
+  assert.equal(early.error,'');assert.equal(early.delivery.state,'queued');
+  const revising=start();confirm(revising);revising.direct('Shorter.');revising.revise('ask-first');
+  assert.throws(()=>revising.send('send','Hello'),/Wait/);
+  const taking=start();taking.observe({...message,inbox:{...token,edit_version:1,held:true,holder:'other'}});
+  taking.token={...token,edit_version:1,held:true,holder:'other'};taking.takeover('take');
+  assert.throws(()=>taking.send('send','Hello'),/Wait/);
+}
 e.receive({kind:'draft_control_failed',id:'source',rid:'hold',error:'Other client is editing'});
 assert.equal(e.text,'Owner exact draft');assert.throws(()=>e.send('send','Hello'),/Other client/);
 const revised=start();const held=confirm(revised);revised.edit('');revised.direct('Suggest 11 instead.');
@@ -34,15 +44,34 @@ const accepted=start();confirm(accepted);accepted.direct('Suggest 11.');accepted
 accepted.receive({kind:'draft_state',id:'source',rid:'ask',inbox:current});accepted.receive(proposal);
 assert.equal(accepted.apply().text,'Could we meet at 11?');
 const send=accepted.send('send','Only the approved reply');assert.equal(send.text,'Only the approved reply');
-assert.equal('instruction' in send,false);assert.throws(()=>accepted.send('send2','Again'),/Wait/);
+assert.equal('instruction' in send,false);assert.deepEqual(accepted.send('send2','Again').inbox,send.inbox);
+assert.deepEqual(accepted.rows().map(x=>x.rid),['send','send2']);
+assert.throws(()=>accepted.revise('too-early'),/still being sent/);
 assert.equal(accepted.receive({kind:'sent',id:'source',rid:'send',submitted_inbox:current,inbox:current}),false);
 assert.equal(accepted.receive({kind:'send_uncertain',id:'source',rid:'send',error:'Unresolved'}),true);
-assert.throws(()=>accepted.send('send2','Again'),/Unresolved/);
+assert.equal(accepted.delivery.state,'unresolved');assert.equal(accepted.error,'');
+assert.equal(accepted.row('send2').state,'queued');
 assert.equal(accepted.text,'Could we meet at 11?');
 const uncertain=start();confirm(uncertain);uncertain.send('unknown','Exact reply');
 assert.equal(uncertain.receive({kind:'send_failed',id:'source',rid:'unknown',unresolved:true,error:'Unknown delivery'}),true);
 assert.equal(uncertain.delivery?.state,'unresolved');
-assert.throws(()=>uncertain.send('new-request','Exact reply'),/Unknown delivery/);
+assert.equal(uncertain.error,'');
+assert.equal(uncertain.send('next','Next reply').rid,'next');assert.equal(uncertain.delivery.rid,'unknown');
+{ // A queue of three: each keeps the token it was pressed with, facts are matched by rid, typed text survives.
+  const q=start(),v=confirm(q);q.edit('One');q.send('q1','One');q.edit('Two');q.send('q2','Two');q.send('q3','Three');
+  q.edit('Typed meanwhile');const fact=(rid)=>({kind:'sent',id:'source',rid,submitted_inbox:v,inbox:{...v,held:false},receipt:{id:rid}});
+  assert.equal(q.receive(fact('q1')),true);assert.deepEqual(q.rows().map(x=>x.rid),['q2','q3']);
+  assert.equal(q.receive({kind:'send_failed',id:'source',rid:'q3',error:'Refused'}),true);
+  assert.equal(q.error,'');assert.deepEqual(q.rows().map(x=>x.rid),['q2']);
+  assert.equal(q.receive(fact('q2')),true);assert.equal(q.delivery.state,'sent');
+  assert.equal(q.receive(fact('q2')),false);assert.equal(q.text,'Typed meanwhile');
+}
+{ // The other person edited the message being answered: same place and time, new words, the reply goes on.
+  const at={...message,at:'2099-01-01T10:00:00Z',target:'t'},e=new InboxEditor(at,'web-tab','Reply');
+  e.observe({...at,post:'p43',inbox:{...token,version:'edited'}});
+  assert.equal(e.changed,false);e.hold('again');assert.equal(e.send('s','Reply').inbox.version,'edited');
+  e.observe({...at,at:'2099-01-01T10:05:00Z',post:'p44',inbox:{...token,version:'newer'}});assert.equal(e.changed,true);
+}
 const done=start();const version=confirm(done);done.send('send','Owner reply');
 assert.equal(done.receive({kind:'sent',id:'source',rid:'send',submitted_inbox:{...version,version:'other'},receipt:{id:'id'}}),false);
 assert.equal(done.receive({kind:'sent',id:'source',rid:'send',submitted_inbox:version,inbox:{...version,held:false},receipt:{id:'real-id'}}),true);
@@ -73,7 +102,7 @@ assert.equal(bound.receive({kind:'sent',id:'source',rid:'bound',target:'recipien
 for (const kind of ['sent','send_duplicate']) {
   const recovered=start(),v=confirm(recovered);recovered.send('recover','Exact reply');
   recovered.receive({kind:'send_uncertain',id:'source',rid:'recover'});
-  assert.match(recovered.error,/awaiting confirmation/);
+  assert.equal(recovered.error,'');assert.equal(recovered.delivery.state,'unresolved');
   assert.equal(recovered.receive({kind,id:'source',rid:'recover',submitted_inbox:v,inbox:v,version:v.version,state:'sent',receipt:{id:'confirmed'}}),true);
   assert.equal(recovered.error,'');
 }
@@ -82,7 +111,6 @@ for (const kind of ['send_failed','send_blocked']) {
   assert.equal(retry.receive({kind,id:'source',rid:'first',target:'recipient-a',error:'Definitive refusal'}),true);
   retry.edit('Newer owner edit');assert.throws(()=>retry.send('retry','Newer owner edit'),/refusal/);
   retry.hold('reconfirm');assert.equal(retry.error,'');
-  assert.throws(()=>retry.send('retry','Newer owner edit'),/Wait/);
   assert.equal(retry.receive({kind:'draft_state',id:'source',rid:'reconfirm',inbox:first}),false);
   assert.throws(()=>retry.send('retry','Newer owner edit'),/confirmation/);
   const next={...first,edit_version:2};
