@@ -545,11 +545,28 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 .tm-icon-inbox { --tm-icon: url("./icons/inbox.svg"); }
 .tm-container:not(.tm-core-native) .tm .tm-folder[aria-pressed="true"] { display: flex; flex: none; align-items: center; justify-content: center; gap: 6px; padding-inline: 14px; font-size: 17px; white-space: nowrap; }
 .tm-folder[aria-pressed="true"] .tm-native-icon, .tm-folder[aria-pressed="true"] .icon { width: 18px; height: 18px; }
+/* Every control of the bar stays inside the list: the buttons keep 44px, the selected folder gives up the space — first its
+   side padding, then the end of its label. The query is on the bar's own width, so a narrow desktop list works as a phone does. */
+.tm-folders { container: inbox-folders / inline-size; min-width: 0; }
+.tm-container:not(.tm-core-native) .tm .tm-folder[aria-pressed="true"] { flex: 0 1 auto; }
+.tm-folder-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container inbox-folders (max-width: 350px) {   /* five folders: unsent replies are there */
+  .tm-container:not(.tm-core-native) .tm .tm-folders:has([data-folder="failed"]) .tm-folder[aria-pressed="true"] { gap: 4px; padding-inline: 7px; font-size: 16px; }
+}
+@container inbox-folders (max-width: 305px) {   /* the longest name among four folders */
+  .tm-container:not(.tm-core-native) .tm .tm-folder[data-folder="sent"][aria-pressed="true"] { gap: 4px; padding-inline: 7px; font-size: 16px; }
+}
+@container inbox-folders (max-width: 225px) {
+  .tm-container:not(.tm-core-native) .tm .tm-folder[data-folder="new"][aria-pressed="true"] { padding-inline: 10px; }
+  /* 320px with unsent replies: seven 44px buttons fill the row, the selected one is its icon */
+  .tm-folder[data-folder="new"]:nth-last-child(5) .tm-folder-label { display: none; }
+}
+@container (max-width: 340px) { .tm-top { padding-inline: 4px; } }
 
 /* Native 32px capsules sit inside the web's 44px touch targets; the icon frame is 18 on phone and desktop alike
    (cropped native assets: the visible glyph fills 78–94% of it, kit/icons.md). */
 .tm-container:not(.tm-core-native) .tm .tm-bar :is(.tm-folder, .tm-new-trigger), .tm-container:not(.tm-core-native) .tm .tm-bar > details > summary {
-  position: relative; isolation: isolate; background: transparent;
+  position: relative; isolation: isolate; background: transparent; justify-content: center;
 }
 .tm-container:not(.tm-core-native) .tm .tm-bar :is(.tm-folder, .tm-new-trigger)::before, .tm-container:not(.tm-core-native) .tm .tm-bar > details > summary::before {
   content: ""; position: absolute; inset: 6px 2px; border-radius: 999px;

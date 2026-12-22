@@ -996,7 +996,7 @@ class InboxWebAcceptance(PageInChrome):
             self.page({'viewport':{'width':width,'height':874}},{'sleep':100})
             for folder in ('new','sent','archive'):
                 self.page({'mclick':f'[data-folder={folder}]'})
-                rows=self.page({'eval':"[...document.querySelectorAll('.tm-bar .tm-folder,.tm-bar > .tm-new-trigger,.tm-bar > details > summary')].filter(n=>n.checkVisibility()).map(n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n,'::before'),i=n.querySelector('.icon,.tm-native-icon').getBoundingClientRect();return {label:n.getAttribute('aria-label'),width:r.width,height:r.height,visibleHeight:r.height-parseFloat(s.top)-parseFloat(s.bottom),fill:s.backgroundColor,rounding:parseFloat(s.borderRadius),iconWidth:i.width,iconHeight:i.height,hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+2))}})"})[-1]['eval']
+                rows=self.page({'eval':"[...document.querySelectorAll('.tm-bar .tm-folder,.tm-bar > .tm-new-trigger,.tm-bar > details > summary')].filter(n=>n.checkVisibility()).map(n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n,'::before'),i=n.querySelector('.icon,.tm-native-icon').getBoundingClientRect();return {label:n.getAttribute('aria-label'),width:r.width,height:r.height,visibleHeight:r.height-parseFloat(s.top)-parseFloat(s.bottom),fill:s.backgroundColor,rounding:parseFloat(s.borderRadius),iconWidth:i.width,iconHeight:i.height,offCenter:n.querySelector('.tm-folder-label')?0:Math.abs(i.x+i.width/2-r.x-r.width/2),hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+2))}})"})[-1]['eval']
                 for row in rows:
                     self.assertGreaterEqual(row['width'],44,(width,folder,row));self.assertGreaterEqual(row['height'],44)
                     self.assertEqual(row['visibleHeight'],32,(width,folder,row))
@@ -1004,6 +1004,7 @@ class InboxWebAcceptance(PageInChrome):
                     self.assertGreaterEqual(row['rounding'],16,row)
                     self.assertTrue(row['iconWidth']==row['iconHeight']==FOLDER_ICON,row)
                     self.assertTrue(row['hit'],row)
+                    self.assertLessEqual(row['offCenter'],1,(width,folder,row))
         self.assertEqual(self.non_history_actions(),[])
 
     def test_native_folder_reminders_stay_in_inbox_without_erasing_saved_state(self):
@@ -3147,12 +3148,30 @@ class InboxWebAcceptance(PageInChrome):
         for width in (360,390,768,834,1024,1280,1440):
             got=self.page({'viewport':{'width':width,'height':874}},{'sleep':100},
               {'eval':"(()=>{const pane=document.querySelector('.tm-list-pane').getBoundingClientRect();return [...document.querySelectorAll('.tm-bar button,.tm-bar > details > summary')].filter(n=>n.getBoundingClientRect().width).map(n=>{const r=n.getBoundingClientRect();return {label:n.getAttribute('aria-label'),left:r.left,right:r.right,paneLeft:pane.left,paneRight:pane.right,width:r.width,height:r.height,hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})})()"})[-1]['eval']
-            self.assertEqual(len(got),6,got)
+            # «All» joined the bar in 1b28f8e (2026-11-14): with unsent replies it is five folders, the sort and «New message»
+            self.assertEqual([c['label'] for c in got],['Переписки во Inbox','Отправленные переписки','Переписки в архиве','Все переписки','Ответы, которые не ушли','Сортировка переписок','Новое сообщение'],(width,got))
             for control in got:
                 self.assertGreaterEqual(control['left'],control['paneLeft'],(width,control))
                 self.assertLessEqual(control['right'],control['paneRight'],(width,control))
                 self.assertGreaterEqual(control['width'],44,(width,control));self.assertGreaterEqual(control['height'],44,(width,control))
                 self.assertTrue(control['hit'],(width,control))
+
+    def test_every_selected_folder_leaves_all_toolbar_controls_reachable_with_unsent_replies(self):
+        self.seed_inbox(start_editing=False)
+        self.feed({'kind':'send_failed','id':'source-a','rid':'synthetic-unresolved','unresolved':True,'error':'Delivery needs reconciliation'})
+        self.page({'until':"!!document.querySelector('[data-folder=failed]')"},{'eval':"document.querySelector('.tm-close-conversation').click();true"})
+        titles={'new':'Inbox','sent':'Отправленные','archive':'Архив','all':'Все','failed':'Не ушло'}
+        for width in (320,360,390,402,834,1240,1440):
+            self.page({'viewport':{'width':width,'height':874}},{'sleep':100})
+            for folder,title in titles.items():
+                got=self.page({'eval':f"document.querySelector('[data-folder={folder}]').click();true"},{'sleep':50},
+                  {'eval':"(()=>{const p=document.querySelector('.tm-list-pane').getBoundingClientRect(),l=document.querySelector('.tm-folder[aria-pressed=true] .tm-folder-label');return {text:l.textContent,shown:l.checkVisibility(),cut:l.scrollWidth>l.clientWidth,controls:[...document.querySelectorAll('.tm-bar button,.tm-bar > details > summary')].filter(n=>n.checkVisibility()).map(n=>{const r=n.getBoundingClientRect();return {label:n.getAttribute('aria-label'),ok:r.width>=44&&r.height>=44&&r.left>=p.left&&r.right<=p.right&&n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})}})()"})[-1]['eval']
+                self.assertEqual([c['label'] for c in got['controls'] if not c['ok']],[],(width,folder,got))
+                self.assertEqual(len(got['controls']),7 if folder=='new' else 6,(width,folder,got))
+                self.assertEqual(got['text'],title)
+                self.assertEqual(got['shown'],not (width==320 and folder=='new'),(width,folder,got))   # seven 44px buttons fill 320px
+                # only the longest names end in an ellipsis, and only where five 44px buttons leave no room (1240: the list is 359px)
+                if (width,folder) not in ((320,'sent'),(320,'failed'),(360,'sent'),(1240,'sent')): self.assertFalse(got['cut'],(width,folder,got))
 
     def test_link_preview_keeps_exact_destination_and_treats_metadata_as_text(self):
         if not hasattr(self.web, 'previews'):
