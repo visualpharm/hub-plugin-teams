@@ -525,7 +525,7 @@ class InboxWebAcceptance(PageInChrome):
                 self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(q))
                 self.edit('Newer unsent owner draft')
                 receipt={'kind':'sent','id':q['id'],'rid':q['rid'],'target':q['target'],
-                         **({'submitted_inbox':self.token,'inbox':self.token,'receipt':{'id':'confirmed-'+source}} if guarded else {})}
+                         **({'submitted_inbox':q['inbox'],'inbox':self.token,'receipt':{'id':'confirmed-'+source}} if guarded else {})}
                 self.feed(receipt)
                 self.assertTrue(self.page({'until':"!!document.querySelector('.tm-mine-ok')"})[-1]['until'])
                 # Observe the following owner echo as a barrier: the older fact
@@ -764,6 +764,7 @@ class InboxWebAcceptance(PageInChrome):
             if source=='whatsapp':
                 self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"})
                 pending=self.queued('send')
+                self.edit(newer);self.attach_synthetic_file('newer-'+source+'.txt')
             self.page({'mclick':'.tm-editor-options > summary'},{'click':'Закрыть ответ'})
             self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps({'kind':'send','id':mid,'rid':rid,'text':'Older failed reply'}))
             self.feed({'kind':'send_failed','id':mid,'rid':rid,'error':'Synthetic refusal'})
@@ -2574,7 +2575,8 @@ class InboxWebAcceptance(PageInChrome):
         self.assertNotIn('не отправлено',self.page({'eval':"document.querySelector('.tm-mine').textContent"})[-1]['eval'])
         self.page({'mclick':'.tm-shared-compose button[type=submit]'},{'sleep':100})
         self.assertEqual(self.non_history_actions(),[])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Original uncertain reply')
+        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'')
+        self.assertIn('Original uncertain reply',self.page({'eval':"document.querySelector('.tm-mine-unresolved').textContent"})[-1]['eval'])
 
     def test_cancel_timeout_survives_duplicate_scheduled_receipt(self):
         self.seed_inbox(start_editing=False);self.open_external_source('telegram');self.edit('Scheduled exact reply')
@@ -2806,12 +2808,12 @@ class InboxWebAcceptance(PageInChrome):
         self.page({'sleep':100});self.assertTrue(self.page({'eval':"!!document.querySelector('.tm-mine-later')"})[-1]['eval'])
         self.feed({'kind':'canceled','id':q['id'],'rid':q['rid']})
         got=self.page({'until':"!document.querySelector('.tm-mine-later')"});self.assertTrue(got[-1]['until'],got)
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Newer separate reply')
+        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Original scheduled reply\nNewer separate reply')
         self.page({'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},
           {'until':"[...document.querySelectorAll('.tm-person')].some(n=>n.textContent.includes('Synthetic telegram'))"},
           {'eval':"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes('Synthetic telegram')).click();true"},
           {'until':"!!document.querySelector('.tm-shared-compose textarea')"})
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Newer separate reply')
+        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Original scheduled reply\nNewer separate reply')
         self.assertEqual(self.non_history_actions(),[])
         self.page({'mclick':'.tm-shared-compose button[type=submit]'},{'sleep':100});new=self.queued('send')
         self.page(
@@ -3000,12 +3002,10 @@ class InboxWebAcceptance(PageInChrome):
         self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"});q=self.queued('send')
         self.page({'eval':"window.__save=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k.startsWith('hub.inbox.draft.'))throw Error('quota');return __save.call(this,k,v)};true"})
         self.edit('Unsaved newer draft')
-        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"},{'sleep':100})
         warning="document.querySelector('.tm-shared-compose').innerText.includes('This browser could not save the draft')"
-        self.assertTrue(self.page({'eval':warning})[-1]['eval'])
         self.feed({'kind':'sent','id':q['id'],'rid':q['rid']})
         self.assertTrue(self.page({'until':"!Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})[-1]['until'])
-        self.assertTrue(self.page({'eval':warning})[-1]['eval'])
+        self.assertTrue(self.page({'until':warning})[-1]['until'])
         self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Unsaved newer draft')
 
     def test_lost_ack_feedback_preserves_newer_text_and_uploaded_files(self):
@@ -3336,45 +3336,47 @@ class InboxWebAcceptance(PageInChrome):
         got=self.page({'eval':"(()=>{const b=document.querySelector('.tm-detail .tm-thread > .tm-acts .tm-action'),r=b.getBoundingClientRect();return {label:b.textContent.trim(),icon:!!b.querySelector('.tm-native-icon'),height:r.height,radius:getComputedStyle(b).borderRadius,bg:getComputedStyle(b).backgroundColor}})()"})[-1]['eval']
         self.assertEqual(got['label'],'Вернуть во входящие',got);self.assertTrue(got['icon'],got);self.assertGreaterEqual(got['height'],44,got);self.assertNotEqual(got['bg'],'rgba(0, 0, 0, 0)',got)
 
-    def test_first_send_waits_for_editor_confirmation_without_second_click(self):
-        self.seed_inbox(start_editing=False)
-        self.edit('Single deliberate send')
+    def press_first(self, text):
+        self.seed_inbox(start_editing=False);self.edit(text)
         self.page({'mclick':'.tm-shared-compose .composer button[type=submit]'})
-        hold=self.queued('draft_control');self.acknowledge(hold,settled=False)
-        self.page({'until':"document.querySelector('.tm-mine-wait')?.textContent.includes('Single deliberate send')"})
-        q=self.queued('send');self.assertEqual(q['text'],'Single deliberate send')
-        self.assertEqual(q['inbox'],self.token)
+        hold,q=self.pressed();self.assertEqual(q['text'],text);self.assertEqual(q['inbox'],hold['inbox'])
+        return hold,q
 
-    def test_send_waiting_for_confirmation_cancels_after_edit_and_keeps_both_texts(self):
-        self.seed_inbox(start_editing=False);self.edit('Attempted reply')
-        self.page({'mclick':'.tm-shared-compose .composer button[type=submit]'})
-        hold=self.queued('draft_control');self.edit('Newer unsent text')
-        self.page({'wait':'The draft or conversation changed.'});self.acknowledge(hold)
-        self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post'])
-        expected='Attempted reply\nNewer unsent text'
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose .composer textarea').value"})[-1]['eval'],expected)
-        self.page({'go':'about:blank'},{'until':"location.href==='about:blank' && document.readyState==='complete'"},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},{'until':"!!document.querySelector('.tm-person')"},{'mclick':'.tm-person'})
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose .composer textarea').value"})[-1]['eval'],expected)
+    def field(self):
+        return self.page({'eval':"document.querySelector('.tm-shared-compose .composer textarea').value"})[-1]['eval']
 
-    def test_send_waiting_for_confirmation_cancels_after_back_navigation(self):
-        self.seed_inbox(start_editing=False);self.edit('Keep this pending reply')
-        self.page({'mclick':'.tm-shared-compose .composer button[type=submit]'})
-        hold=self.queued('draft_control')
+    def posts(self):
+        return [e for e in self.non_history_actions() if e['type']=='ext.post']
+
+    def test_first_send_leaves_at_one_press_with_its_hold(self):
+        hold,q=self.press_first('Single deliberate send')
+        shown=self.page({'until':"document.querySelector('.tm-mine-wait')?.textContent.includes('Single deliberate send')"})
+        self.assertTrue(shown[-1]['until'],shown);self.assertEqual(self.field(),'')
+        self.acknowledge(hold,settled=False);self.page({'sleep':200})
+        self.assertEqual(self.posts(),[])
+
+    def test_words_typed_after_the_first_press_are_the_next_reply(self):
+        hold,q=self.press_first('Attempted reply');self.edit('Newer unsent text')
+        self.acknowledge(hold,settled=False);self.page({'sleep':200})
+        self.assertEqual(self.posts(),[]);self.assertEqual(self.field(),'Newer unsent text')
+        self.page({'go':'about:blank'},{'until':"location.href==='about:blank' && document.readyState==='complete'"},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},{'until':"!!document.querySelector('.tm-person')"},{'mclick':'.tm-person'},{'until':"!!document.querySelector('.tm-shared-compose .composer textarea')"})
+        self.assertEqual(self.field(),'Newer unsent text')
+
+    def test_first_send_survives_leaving_the_conversation(self):
+        hold,q=self.press_first('Keep this pending reply')
         self.page({'eval':"document.querySelector('.tm-close-conversation').click();true"})
         self.token={**self.token,'edit_version':1,'held':True,'holder':hold['editor']}
         self.feed({'kind':'draft_state','id':'source-a','rid':hold['rid'],'inbox':self.token})
-        self.page({'sleep':200},{'mclick':'.tm-person'},{'wait':'The draft or conversation changed.'})
-        self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post'])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose .composer textarea').value"})[-1]['eval'],'Keep this pending reply')
+        self.page({'sleep':200},{'mclick':'.tm-person'})
+        got=self.page({'until':"document.querySelector('.tm-mine-wait')?.textContent.includes('Keep this pending reply')"})
+        self.assertTrue(got[-1]['until'],got);self.assertEqual(self.posts(),[]);self.assertEqual(self.field(),'')
 
-    def test_first_send_refusal_keeps_reply_and_never_posts_send(self):
-        self.seed_inbox(start_editing=False);self.edit('Keep refused reply')
-        self.page({'mclick':'.tm-shared-compose .composer button[type=submit]'})
-        hold=self.queued('draft_control')
+    def test_first_send_refusal_returns_the_words_and_sends_nothing_more(self):
+        hold,q=self.press_first('Keep refused reply')
         self.feed({'kind':'draft_control_failed','id':'source-a','rid':hold['rid'],'error':'Synthetic editor refusal'})
-        self.page({'wait':'Synthetic editor refusal'})
-        self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post'])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose .composer textarea').value"})[-1]['eval'],'Keep refused reply')
+        self.feed({'kind':'send_blocked','id':'source-a','rid':q['rid'],'error':'Synthetic reply refusal','inbox':self.token})
+        got=self.page({'until':"document.querySelector('.tm-mine-fail')?.textContent.includes('Keep refused reply') && document.querySelector('.tm-shared-compose .composer textarea').value==='Keep refused reply'"},{'wait':'Synthetic reply refusal'})
+        self.assertTrue(got[0]['until'],got);self.assertEqual(self.posts(),[])
 
     def test_untouched_suggestion_sends_once_after_its_first_confirmation(self):
         self.seed_inbox(start_editing=False)
@@ -3386,9 +3388,8 @@ class InboxWebAcceptance(PageInChrome):
         self.page({'eval':"document.querySelector('.tm-close-conversation').click();true"},{'mclick':'.tm-person'})
         self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post'])
         self.page({'mclick':'.tm-shared-compose .composer button[type=submit]'})
-        self.acknowledge(self.queued('draft_control'),settled=False)
-        self.page({'until':"document.querySelector('.tm-mine-wait')?.textContent.includes('Untouched suggestion')"})
-        self.assertEqual(self.queued('send')['text'],'Untouched suggestion')
+        hold,q=self.pressed();self.assertEqual(q['text'],'Untouched suggestion');self.acknowledge(hold,settled=False)
+        got=self.page({'until':"document.querySelector('.tm-mine-wait')?.textContent.includes('Untouched suggestion')"});self.assertTrue(got[-1]['until'],got)
 
     def test_unsent_reply_survives_reload_and_stays_with_exact_source(self):
         self.seed_inbox();self.acknowledge(self.queued('draft_control'));self.edit('Exact unsent reply after reload')
@@ -3495,7 +3496,6 @@ class InboxWebAcceptance(PageInChrome):
           {'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},{'until':"!!document.querySelector('.tm-person')"},
           {'eval':"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes("+json.dumps('Review colleague' if guarded else 'Synthetic telegram')+")).click();true"},
           {'until':"!!document.querySelector('.tm-shared-compose textarea')"})
-        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"},{'sleep':100})
         receipt={'kind':'sent','id':mid,'rid':q['rid'],'target':'synthetic-target-b'}
         if guarded:receipt.update({'submitted_inbox':q['inbox'],'inbox':{**q['inbox'],'held':False,'holder':None,'edit_version':q['inbox']['edit_version']+1},'receipt':{'id':'synthetic-delivery'}})
         for invalid in (receipt,{k:v for k,v in receipt.items() if k!='target'},{'kind':'send_failed','id':mid,'rid':q['rid'],'target':'synthetic-target-b','error':'Wrong conversation'}):self.feed(invalid)
@@ -3681,17 +3681,18 @@ class InboxWebAcceptance(PageInChrome):
           {'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},{'until':"!!document.querySelector('.tm-person')"},
           {'eval':"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes("+json.dumps('Review colleague' if guarded else 'Synthetic telegram')+")).click();true"},
           {'until':"!!document.querySelector('.tm-shared-compose textarea')"})
-        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"},{'sleep':300})
-        self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post' and json.loads(e['data']['text']).get('kind')=='send'],'Reload must not replace the uncertain original request with a new rid')
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Newer unsent reply')
+        field="document.querySelector('.tm-shared-compose textarea').value"
+        self.assertEqual(self.page({'eval':field})[-1]['eval'],'Newer unsent reply')
+        # The next reply leaves at its press; the uncertain original is never posted again.
+        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"})
+        next_send=self.queued('send');self.assertNotEqual(next_send['rid'],original['rid']);self.assertEqual(next_send['text'],'Newer unsent reply')
+        self.assertEqual(self.page({'eval':field})[-1]['eval'],'')
         receipt={'kind':'sent','id':original['id'],'rid':original['rid']}
         if guarded:receipt.update({'submitted_inbox':original['inbox'],'inbox':{**original['inbox'],'held':False,'holder':None,'edit_version':original['inbox']['edit_version']+1},'receipt':{'id':'synthetic-delivery'}})
         self.feed(receipt)
-        self.page({'until':"!Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})
-        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"},{'sleep':300})
-        if guarded:
-            control=self.queued('draft_control');self.token=receipt['inbox'];self.acknowledge(control,settled=False);self.page({'sleep':300})
-        next_send=self.queued('send');self.assertNotEqual(next_send['rid'],original['rid']);self.assertEqual(next_send['text'],'Newer unsent reply')
+        rids="Object.keys(localStorage).filter(k=>k.startsWith('hub.inbox.pending.')).map(k=>JSON.parse(localStorage[k])).flatMap(p=>[p,...(p.next||[])]).map(x=>x.q.rid)"
+        got=self.page({'until':rids+".join()==="+json.dumps(next_send['rid'])},{'eval':rids});self.assertTrue(got[0]['until'],got)
+        self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post' and json.loads(e['data']['text']).get('kind')=='send'],'Nothing is sent twice')
 
     def test_send_menu_widths_focus_and_ordinary_send_after_invalid_date(self):
         self.seed_inbox(start_editing=False);self.open_external_source('telegram')

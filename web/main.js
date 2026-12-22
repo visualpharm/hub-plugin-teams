@@ -632,10 +632,12 @@ const sentOk = (id) => [...sends.values()].some((x) => x.id === id && x.state ==
 // The owner's last reply did not go although an earlier one did: the conversation stays open for it.
 const failedAfter = m => { const own=[...sends.values()].filter(x=>x.id===m.id && x.mine && x.state!=="later"), last=own.sort((a,b)=>a.ts-b.ts).at(-1);
   return ["fail","unresolved"].includes(last?.state) && own.some(x=>x.state==="ok"); };
-const isArchived = m => hidden.has(m.id) || replyArchived.has(m.id) && !hasOwnerDraft(m) && !replyUnsettled(m) && !failedAfter(m);
+// The reply archived with its conversation holds it no longer; another one still on its way does.
+const archivedWithReply = m => replyArchived.has(m.id) && !hasOwnerDraft(m) && !failedAfter(m) && !pendingReply(m)?.blocked && pendingRows(m).every(x=>archivedRequests.has(x.q.rid));
+const isArchived = m => hidden.has(m.id) || archivedWithReply(m);
 // An unbound answered fact cannot close a conversation whose own reply still awaits its trusted receipt.
 const replyUnsettled = m => { const p=pendingReply(m); return !!p && !p.storageUnavailable; };
-const done = (m) => hidden.has(m.id) || !hasOwnerDraft(m) && !failedAfter(m) && (work.has(m.id) || !replyUnsettled(m) && (replyArchived.has(m.id) || answered.has(m.id) || sentOk(m.id)));
+const done = (m) => hidden.has(m.id) || !hasOwnerDraft(m) && !failedAfter(m) && (work.has(m.id) || archivedWithReply(m) || !replyUnsettled(m) && (answered.has(m.id) || sentOk(m.id)));
 const outgoing = (m, states) => [...sends.values()].some(s => s.id === m.id && states.includes(s.state));
 const deliveryPending = m => outgoing(m,["wait","later","unresolved"]) || !!pendingReply(m);
 function inFolder(m, folder = tab) {
