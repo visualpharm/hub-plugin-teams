@@ -581,7 +581,7 @@ class Telegram(unittest.TestCase):
         self.assertEqual(boxes, {"tg:3123499"})
         calls = []
         sources.run = lambda cmd, timeout=0: calls.append(cmd) or ""
-        knows, sources.send_knows = sources.send_knows, lambda cmd, flag: True
+        knows, sources.send_knows = sources.send_knows, lambda cmd, flag: flag != "--json"
         try:
             sources.reply(items[0]["ref"], "Да, вечером")
         finally:
@@ -1183,13 +1183,14 @@ class MailFiles(unittest.TestCase):
 class ContactFlags(unittest.TestCase):
     """20.10: send заводит нового адресата в Контакты Mac по --who/--about — передаём их в ответах."""
     def setUp(self):
-        self._run, self._knows = sources.run, sources.send_knows
+        self._run, self._knows, self._send = sources.run, sources.send_knows, sources.run_send
+        sources.run_send = lambda cmd: sources.run(cmd, timeout=180)   # итог по строке результата проверяет test_send_now
         self.calls = []
         sources.run = lambda cmd, timeout=0: self.calls.append(cmd) or "ok"
         sources.send_knows = lambda cmd, flag: True
 
     def tearDown(self):
-        sources.run, sources.send_knows = self._run, self._knows
+        sources.run, sources.send_knows, sources.run_send = self._run, self._knows, self._send
 
     def flags(self, cmd):
         return {cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] in ("--who", "--about")}

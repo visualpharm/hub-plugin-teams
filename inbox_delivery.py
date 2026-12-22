@@ -93,12 +93,54 @@ def observe(st, item):
     row = db['items'].get(key)
     if row and row['facts'] == facts and row['thread'] == thread:
         return context(st,key)
+    # The same message with another text: tokens issued just before the edit stay known (rebase), so the owner's own
+    # reply survives it. A new message or another destination never lands here.
+    edits = None
+    if row and row['thread'] == thread and row.get('source_at') == item.get('at') and not row.get('followup') \
+            and digest(row['ref']) == digest(item['ref']):
+        edits = [*(row.get('edits') or [] if row.get('edits_thread') == db['threads'].get(thread) else []),
+                 context(st,key)['version']][-20:]
     db['threads'][thread] = db['threads'].get(thread,0) + 1
     # Old identities retain their claims and holds; new identities never inherit them.
     db['items'][key] = {'thread':thread, 'facts':facts, 'ref':item['ref'],
                         'source_at':item.get('at'),'source_text':item.get('text'),
-                        'source_media':bool(item.get('media') or item.get('links'))}
+                        'source_media':bool(item.get('media') or item.get('links')),
+                        **({'edits':edits, 'edits_thread':db['threads'][thread]} if edits else {})}
     return context(st,key)
+
+
+def edited(st, key, text):
+    """The source message was edited after it was saved: keep its current text under the same identity."""
+    row = store(st)['items'][key]
+    return observe(st,{'key':key,'at':row.get('source_at'),'text':text,'ref':row['ref']})
+
+
+def rebase(st, q):
+    """The owner's own pressed reply keeps its place when only our own state moved after the client took its token:
+    the source message was edited, or the previous reply of the same queue (after) was delivered. Anything else, and
+    every automatic reply, keeps the token as it is and is refused by check()."""
+    token = q.get('inbox')
+    row = store(st)['items'].get(q.get('id'))
+    if q.get('automatic') or not row or not isinstance(token,dict) or token.get('v') != 1:
+        return q
+    ctx = context(st,q['id'])
+    now = store(st)['threads'].get(row['thread'])
+    if token.get('version') == ctx['version']:
+        return q
+    if token.get('version') in (row.get('edits') or []) and row.get('edits_thread') == now:
+        return {**q, 'inbox':{**ctx,'edit_version':token.get('edit_version')}, 'submitted':q.get('submitted') or token}
+    prior = claimed(st,q.get('after'))
+    followup = row.get('followup') or {}
+    if prior and prior['state'] == 'sent' and prior['id'] == q['id'] and followup.get('thread_version') == now \
+            and followup.get('id') == (prior.get('receipt') or {}).get('id') \
+            and token.get('version') == (prior.get('submitted_inbox') or {}).get('version'):
+        return {**q, 'inbox':ctx, 'submitted':q.get('submitted') or token}
+    return q
+
+
+def claimed(st, rid):
+    """The claim made for this request ID, whatever version it was filed under."""
+    return next((c for c in store(st)['claims'].values() if c['rid'] == rid),None) if isinstance(rid,str) else None
 
 
 def context(st, key):
@@ -244,7 +286,7 @@ def check(st, q):
 
 def claim(st,q):
     key,row=check(st,q)
-    submitted = context(st,q['id'])
+    submitted = q.get('submitted') or context(st,q['id'])   # the token the client holds, also after rebase
     store(st)['claims'][key] = {'rid':q['rid'], 'id':q['id'], 'state':'claimed',
                    'thread':row['thread'], 'submitted_inbox':submitted, 'payload':payload(q),
                    **({'target':q['target']} if q.get('target') else {})}  # adress the client saw
@@ -294,7 +336,7 @@ def receipt(result, ref):
 
 def previous(st,q):
     token=q.get('inbox') or {}
-    claim=store(st)['claims'].get(token.get('version')) if isinstance(token,dict) else None
+    claim=(claimed(st,q.get('rid')) or store(st)['claims'].get(token.get('version'))) if isinstance(token,dict) else None
     row=store(st)['items'].get(q.get('id'))
     if not claim or not row or claim['id'] != q.get('id') or claim.get('payload') != payload(q):
         return None

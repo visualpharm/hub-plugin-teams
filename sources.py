@@ -12,9 +12,11 @@ src для вкладки — в SRC_LABELS страницы (web/main.js).
 уведомления — C и во вкладку не попадают; срочное, штраф, блокировка, просрочка — A; живая переписка — B."""
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -101,6 +103,81 @@ def run(cmd, timeout=TIMEOUT):
         e.full = lines[-1] if lines else ""   # целиком: пометка «reconcile before retry» стоит в конце строки
         raise e
     return out.stdout
+
+
+def receipt_line(line):
+    """Строка результата команды send (--json): {"ok": true, "kind": …, "id": …} — сообщение ушло."""
+    if not line.lstrip().startswith("{"):
+        return False
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(row, dict) and row.get("ok") is True and bool(row.get("kind"))
+
+
+def run_sent(cmd, timeout):
+    """Команда отправки, которая печатает результат раньше, чем выходит: после строки результата она ещё помечает чат
+    прочитанным и заводит карточку адресата. Возвращаемся сразу по этой строке, остаток команда доделывает сама (не
+    дольше того же срока). Без строки результата — как run: код выхода, текст ошибки, TimeoutExpired."""
+    end = time.monotonic() + timeout
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+                         env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    lines, errors, feed = [], [], queue.Queue()
+
+    def finish():
+        try:
+            return p.wait(timeout=max(0.1, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            raise
+
+    def read_out():
+        with p.stdout:
+            for line in p.stdout:
+                feed.put(line)
+        feed.put(None)
+
+    def read_errors():
+        with p.stderr:
+            errors.extend(p.stderr)
+
+    def reap():
+        try:
+            finish()
+        except subprocess.TimeoutExpired:
+            pass
+
+    err = threading.Thread(target=read_errors, daemon=True)
+    err.start()
+    threading.Thread(target=read_out, daemon=True).start()
+    while True:
+        try:
+            line = feed.get(timeout=max(0.1, end - time.monotonic()))
+        except queue.Empty:
+            p.kill()
+            p.wait()
+            raise subprocess.TimeoutExpired(cmd[0], timeout) from None
+        if line is None:
+            break
+        lines.append(line)
+        if receipt_line(line):
+            threading.Thread(target=reap, daemon=True).start()
+            return "".join(lines)
+    code = finish()
+    err.join(5)
+    if code:
+        said = [x for x in ("".join(errors) or "".join(lines)).splitlines() if x.strip()]
+        e = OSError((said[-1] if said else f"код {code}")[:200])
+        e.full = said[-1] if said else ""
+        raise e
+    return "".join(lines)
+
+
+def run_send(cmd, timeout=180):
+    """send wa / send tg: с --json, если команда его знает, — итог сразу после отправки; иначе ждём выхода."""
+    return run_sent([*cmd, "--json"], timeout) if send_knows(cmd[0], "--json") else run(cmd, timeout=timeout)
 
 
 def expand(p):
@@ -1336,6 +1413,14 @@ class NotSent(OSError):
     текст не совпал). Не «итог неизвестен»: main отвечает send_blocked, разбор кладёт черновик с причиной."""
 
 
+class Unknown(OSError):
+    """Команда не сказала, ушло ли сообщение (срок вышел, пометка «reconcile before retry»): второй раз вслепую не
+    отправлять. Не «не отправлено»: main отвечает send_failed с unresolved, «Повторить» у такого ответа нет."""
+
+
+UNCONFIRMED = "Delivery outcome unknown. Check the conversation before sending again."
+
+
 def wa_named(chat_id):
     """Группа или @lid: send wa открывает их только по названию в списке чатов (по номеру — нельзя)."""
     return str(chat_id or "").strip().endswith(("@g.us", "@lid"))
@@ -1369,7 +1454,7 @@ def wa_send(cmd, files):
     не нажал «отправить») — NotSent; итог неизвестен (пометка reconcile, сбой процесса, таймаут) — OSError как был.
     Несколько файлов: первый мог уйти, отказ — о следующем, итог неизвестен."""
     try:
-        return run(cmd, timeout=180)
+        return run_send(cmd)
     except OSError as e:
         line = getattr(e, "full", "") or str(e)
         if len(files) <= 1 and re.match(r"send failed: WhatsApp Web: ", line) and not re.search(r"(?i)reconcile", line):
@@ -1398,7 +1483,11 @@ def reply(ref, text, files=None, reply_to=None, quote=None):
         return _reply(ref, text, files or [], reply_to, quote)
     except NotSent as e:
         raise NotSent(human(e)) from None
+    except subprocess.TimeoutExpired:
+        raise Unknown(UNCONFIRMED) from None
     except OSError as e:
+        if re.search(r"(?i)reconcile", getattr(e, "full", "") or str(e)):
+            raise Unknown(UNCONFIRMED) from None
         why = held(e)
         if why:
             raise Held(why, human(e)) from None
@@ -1420,8 +1509,8 @@ def _reply(ref, text, files=(), reply_to=None, quote=None):
                         "--text", text, *fl, *contact_flags(ref["send"], who, ref.get("about"))], files)
     if ref.get("tg"):
         rt = ["--reply-to", reply_to] if reply_to and str(reply_to).isdigit() else []
-        return run([ref["send"], "tg", "--to", ref["tg"], "--text", text, *fl, *rt,
-                    *contact_flags(ref["send"], who, ref.get("about"))], timeout=180)
+        return run_send([ref["send"], "tg", "--to", ref["tg"], "--text", text, *fl, *rt,
+                    *contact_flags(ref["send"], who, ref.get("about"))])
     if ref.get("mail"):
         subject = ref.get("subject") or ""
         if not re.match(r"(?i)re:", subject):

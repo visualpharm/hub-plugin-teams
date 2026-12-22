@@ -31,12 +31,13 @@ def failing(line):
 
 class GroupReply(unittest.TestCase):
     def setUp(self):
-        self.run, self.knows = sources.run, sources.send_knows
+        self.run, self.knows, self.send_ = sources.run, sources.send_knows, sources.run_send
+        sources.run_send = lambda cmd: sources.run(cmd, timeout=180)   # итог по строке результата проверяет test_send_now
         sources.send_knows = lambda cmd, flag: True
         self.calls = []
 
     def tearDown(self):
-        sources.run, sources.send_knows = self.run, self.knows
+        sources.run, sources.send_knows, sources.run_send = self.run, self.knows, self.send_
 
     def fake(self, chats=(), send_error=None):
         def run(cmd, timeout=90):
@@ -115,11 +116,12 @@ class Receipt(unittest.TestCase):
     """main.send_one: отказ до отправки — send_blocked (разбор кладёт черновик с причиной), иначе send_failed."""
 
     def setUp(self):
-        self.run, self.knows = sources.run, sources.send_knows
+        self.run, self.knows, self.send_ = sources.run, sources.send_knows, sources.run_send
+        sources.run_send = lambda cmd: sources.run(cmd, timeout=180)   # итог по строке результата проверяет test_send_now
         sources.send_knows = lambda cmd, flag: True
 
     def tearDown(self):
-        sources.run, sources.send_knows = self.run, self.knows
+        sources.run, sources.send_knows, sources.run_send = self.run, self.knows, self.send_
 
     def receipt(self, send_error):
         def run(cmd, timeout=90):

@@ -204,6 +204,8 @@ class Choice:
                                             for m in body["archive_ids"][:200] if isinstance(m, dict)]
                 if files:
                     q["files"] = files
+                if isinstance(body.get("after"), str) and body["after"] and body["after"] != q["rid"]:
+                    q["after"] = body["after"][:200]   # стоит за этой просьбой: уходит только после неё (queue_state)
                 for k in ("reply_to", "quote"):   # ответ на конкретное сообщение: его id и текст (для цитаты в источниках без reply)
                     if isinstance(body.get(k), str) and body[k]:
                         q[k] = body[k][:1000 if k == "quote" else 200]
@@ -1470,7 +1472,7 @@ def send_replies(st, reader, queue, put=post, now=None):
             continue
         if q.get("at") and not due(q["at"], now):
             later[q["rid"]] = {k: q[k] for k in ("id", "text", "at", "files", "reply_to", "quote", "inbox", "automatic", "editor",
-                                                 "target") if k in q}
+                                                 "target", "after") if k in q}
             put({"kind": "scheduled", "id": q["id"], "rid": q["rid"], "at": q["at"], **auto_text(q),
                  **({"target": q["target"]} if q.get("target") else {})})
             save(st)
@@ -1501,8 +1503,8 @@ def hold(st, q, why, put=post, now=None):
     at = hours.defer_to(send_rule(st, q), hours.local(now), why)
     at = iso(at.astimezone(timezone.utc))
     st.setdefault("later", {})[q["rid"]] = {**{k: q[k] for k in ("id", "text", "files", "reply_to", "quote", "inbox", "automatic", "editor",
-                                                                 "target") if k in q},
-                                            "at": at, "tries": tries}
+                                                                 "target", "after") if k in q},
+                                            "at": at, "tries": tries, "gate": why}
     done = st.setdefault("sent_rids", [])
     if q["rid"] in done:
         done.remove(q["rid"])   # не отправлено: после перезапуска уйдёт из later, а не потеряется
@@ -1871,6 +1873,30 @@ def reply_outcome(st, q):
             "error": UNKNOWN_OUTCOME, "unresolved": True, **({"target": q["target"]} if q.get("target") else {})}
 
 
+PREVIOUS_FAILED = "The previous reply was not sent, so this one was not sent either"
+
+
+def queue_state(st, q):
+    """Ответ с after стоит за прежним ответом той же переписки. «send» — прежний ушёл, снят владельцем или его итог
+    неизвестен (этот — другое сообщение, повтором не будет); «held» — прежний ждёт ночи или выходных; «failed» — прежний
+    точно не ушёл либо сюда не дошёл: слать продолжение без начала нельзя."""
+    rid = q.get("after")
+    if not rid:
+        return "send"
+    waiting = (st.get("later") or {}).get(rid)
+    if waiting:
+        return "held" if waiting.get("gate") else "send"   # назначенный владельцем час прежнего — не очередь
+    if inbox_delivery.claimed(st, rid):
+        return "send"
+    if rid in (st.get("inbox_rejections") or {}):
+        return "failed"
+    out = (st.get("reply_out") or {}).get(rid)
+    if out:
+        event = out.get("event") or {}
+        return "failed" if event.get("kind") in ("send_failed", "send_blocked") and not event.get("unresolved") else "send"
+    return "send" if entombed(st, rid) else "failed"
+
+
 def send_one(st, reader, q, put=post, now=None):
     ref = (st.get("refs") or {}).get(q["id"]) or {}
     if q.get("target"):   # квитанции этого rid несут target просьбы; адрес пункта сменился — отказ до отправки
@@ -1889,6 +1915,14 @@ def send_one(st, reader, q, put=post, now=None):
     outside = any(ref.get(k) for k in ("wa", "tg", "mail"))   # защищённый протокол (CAS, квитанция Graph) — только Teams
     if not q.get('react') and not outside and (q.get('automatic') or q.get('inbox') is not None or (st.get('cfg') or {}).get('inbox_guard')):
         return send_guarded(st,reader,q,put,now)
+    turn = "send" if q.get("react") else queue_state(st, q)
+    if turn == "held":
+        ahead = st["later"][q["after"]]
+        st["later"][q["rid"]] = {**{k: q[k] for k in ("id", "text", "files", "reply_to", "quote", "editor", "target", "after")
+                                    if k in q}, "at": ahead["at"], "gate": ahead["gate"]}
+        save(st)
+        put({"kind": "scheduled", "id": q["id"], "rid": q["rid"], "at": ahead["at"], "held": ahead["gate"]})
+        return
     if q.get("automatic"):
         # автоответ разбора вне Teams — обычной отправкой (17.10: «Разрешить вне Teams»; прежде шёл
         # защищённым путём Teams и всегда отказывал «Inbox changed»): только при включённой автоотправке и пока пункт
@@ -1924,6 +1958,9 @@ def send_one(st, reader, q, put=post, now=None):
             save(st)
         _put(event)
 
+    if turn == "failed":
+        put({"kind": "send_blocked", "id": q["id"], "rid": q["rid"], "reason": "previous_failed", "error": PREVIOUS_FAILED})
+        return
     emoji = q.get("react")
     try:
         deliver(st, reader, (st.get("refs") or {}).get(q["id"]), (q.get("text") or "")[:POST_MAX], emoji,
@@ -1937,6 +1974,10 @@ def send_one(st, reader, q, put=post, now=None):
     except sources.NotSent as e:   # отказ до транспорта доказан — не «итог неизвестен»: черновик с причиной (21.10)
         put({"kind": "send_blocked", "id": q["id"], "rid": q["rid"], "error": short(e)})
         print(f"teams: ответ {q['rid']} не отправлен (отказ до отправки): {e}", file=sys.stderr, flush=True)
+        return
+    except sources.Unknown as e:   # ушло ли — неизвестно: владелец сверит чат, повтор вслепую не предлагаем
+        put({"kind": failed_kind(q), "id": q["id"], "rid": q["rid"], "error": short(e), "unresolved": True})
+        print(f"teams: ответ {q['rid']}: итог отправки неизвестен", file=sys.stderr, flush=True)
         return
     except Exception as e:   # noqa: BLE001
         reader.close()
@@ -2002,10 +2043,14 @@ def send_guarded(st, reader, q, put=post, now=None):
         rejected[q['rid']]={'fingerprint':fingerprint,'result':event}
         save(st)  # a rejected request cannot silently become a send after restart
         put(event)
+    if queue_state(st,q)=='failed':
+        reject({'kind':'send_blocked','id':q['id'],'rid':q['rid'],'reason':'previous_failed','error':PREVIOUS_FAILED})
+        return
     why=replace_refusal(st,q)
     if why:
         reject({'kind':'send_blocked','id':q['id'],'rid':q['rid'],'error':why})
         return
+    q=inbox_delivery.rebase(st,q)
     try:
         inbox_delivery.check(st,q)
     except ValueError as e:
@@ -2018,6 +2063,7 @@ def send_guarded(st, reader, q, put=post, now=None):
         reason=getattr(e,'reason',None) if isinstance(e,SourceGuard) else 'unknown'
         reject({'kind':'send_blocked','id':q['id'],'rid':q['rid'],'reason':reason,'error':GUARD_PHRASES[reason]})
         return
+    q=inbox_delivery.rebase(st,q)  # the check above may have saved the edited source text
     try:
         claim=inbox_delivery.claim(st,q)  # source/editor may change during a slow read
     except ValueError as e:
@@ -2120,7 +2166,6 @@ def preflight_guarded(st,reader,q):
         original=next((m for m in rows if m.get('id')==followup['id']),None)
         if (not original or original.get('deletedDateTime') or original.get('messageType')!='message'
                 or collect.sender(original).get('id') != me
-                or collect.plain((original.get('body') or {}).get('content')) != followup['text']
                 or media_attachments(original)):
             raise SourceGuard('source_changed','The confirmed outgoing source changed; reply retained')
         try:
@@ -2142,12 +2187,19 @@ def preflight_guarded(st,reader,q):
     if (not original or original.get('deletedDateTime') or original.get('messageType')!='message'
             or collect.sender(original).get('id') in (None,me)
             or original.get('createdDateTime')!=row['source_at']
-            or collect.plain((original.get('body') or {}).get('content')) != row.get('source_text')
             or media_attachments(original)):
+        raise SourceGuard('source_changed','Source facts changed; re-evaluate the current conversation')
+    text=collect.plain((original.get('body') or {}).get('content'))
+    # The counterpart edited the same message. A draft written by the agent answers the old text and waits for a new
+    # evaluation; the owner's own reply goes, and the saved text follows the edit.
+    edited=text != row.get('source_text')
+    if edited and q.get('automatic'):
         raise SourceGuard('source_changed','Source facts changed; re-evaluate the current conversation')
     if any(m.get('id')!=ref['msg'] and (m.get('createdDateTime') or '') >= row['source_at']
            and not m.get('deletedDateTime') for m in rows):
         raise SourceGuard('newer_messages','Newer conversation facts require re-evaluation')
+    if edited:
+        inbox_delivery.edited(st,q['id'],text)
 
 
 def pause(st, reader, choice, seconds):
@@ -2194,6 +2246,7 @@ def run():
                 send_replies(st, reader, queue)
         between()
         extra, gone = run_sources(st, now, between=between)
+        between()   # ответ владельца не ждёт конца круга: источники, лента и история переписок идут минутами
         items += extra
         if teams_ok and st.get("fails", 0) >= FAIL_AFTER:
             post({"kind": "status", "ok": True, "at": iso(now)})
@@ -2202,7 +2255,9 @@ def run():
         prev_ok = st.get("last_ok")
         merge_out(owner_last)
         fresh = tick(st, items, owner_last, now, reacted=reacted, gone=gone)
+        between()
         thread_refresh(st, reader, owner_last, teams_ok=teams_ok)
+        between()
         if not teams_ok:
             st["last_ok"] = prev_ok   # окно чтения Teams не сдвигаем, пока он не читался
         elif reader.last_in and (reader.last_in != st.get("last_in")

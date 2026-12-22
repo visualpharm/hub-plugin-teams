@@ -453,7 +453,7 @@ class Delivery(unittest.TestCase):
             rows=[copy.deepcopy(anchor)]
             if change=='missing': rows=[]
             elif change=='sender': rows[0]['from']['user']['id']='other'
-            elif change=='body': rows[0]['body']['content']='Edited outside collector'
+            elif change=='body': rows[0]['body']['content']='Edited outside collector'   # the owner's own edit: goes
             elif change=='deleted': rows[0]['deletedDateTime']='2026-10-15T12:02:00Z'
             elif change=='media': rows[0]['attachments']=[{'id':'attachment'}]
             elif change=='bad-time': rows[0]['createdDateTime']='unknown'
@@ -463,7 +463,7 @@ class Delivery(unittest.TestCase):
             mcp=Mock();mcp.call.side_effect=[{'id':'account-b' if change=='account' else 'account-a'},{'value':rows}]
             reader=type('Reader',(),{'mcp':mcp})()
             with self.subTest(change=change):
-                if change=='none': main.preflight_guarded(st,reader,follow)
+                if change in ('none','body'): main.preflight_guarded(st,reader,follow)
                 else:
                     with self.assertRaises(ValueError) as caught: main.preflight_guarded(st,reader,follow)
                     # код причины send_blocked
@@ -513,7 +513,8 @@ class Delivery(unittest.TestCase):
         for change in ('new-message','same-item','account','destination'):
             st = state(); q = self.request(st)
             if change=='new-message': delivery.observe(st,incoming('b','Later facts'))
-            elif change=='same-item': delivery.observe(st,incoming(text='Changed facts'))
+            elif change=='same-item':   # an edited message stops the agent's draft; the owner's own reply: test_send_now
+                q['automatic']=True; delivery.observe(st,incoming(text='Changed facts'))
             elif change=='account': st['me']['id']='account-b'
             else: st['refs']['a']={'chat':'chat-b'}
             out,calls,_ = self.run_send(st,[q],{'id':'x'})
@@ -572,6 +573,10 @@ class Delivery(unittest.TestCase):
             reader=type('Reader',(),{'mcp':mcp})()
             with self.subTest(change=change):
                 if change in ('none','quote'): main.preflight_guarded(st,reader,{'id':'a'})
+                elif change=='source-text':   # the agent's draft answers the old text; the owner's own reply goes
+                    with self.assertRaises(ValueError) as caught:
+                        main.preflight_guarded(st,reader,{'id':'a','automatic':True})
+                    self.assertEqual(caught.exception.reason,'source_changed')
                 else:
                     with self.assertRaises(ValueError) as caught: main.preflight_guarded(st,reader,{'id':'a'})
                     self.assertEqual(caught.exception.reason,{'new-incoming':'newer_messages','new-owner':'newer_messages'}

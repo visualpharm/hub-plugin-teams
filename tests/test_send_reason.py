@@ -75,7 +75,10 @@ class SendReason(unittest.TestCase):
         for change, reason in cases.items():
             with self.subTest(change=change):
                 st = state()
-                out = self.send(st, self.request(st), reader_for(change))
+                q = self.request(st)
+                if change == 'source-text':   # an edit stops only the agent's draft (test_send_now)
+                    q['automatic'] = True
+                out = self.send(st, q, reader_for(change))
                 self.assertEqual([p['kind'] for p in out], ['send_blocked'])
                 self.assertEqual(out[0]['reason'], reason)
                 self.assertIsInstance(out[0]['error'], str)
