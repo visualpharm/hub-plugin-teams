@@ -208,6 +208,33 @@ readback of the earlier commit, never acknowledgement of a different reply.
 This manual-send capability does not authorize a private revision against a closed
 original post; that path still requires its independently verified current source.
 
+### The owner's replies queue
+
+An owner's `send` is accepted while an earlier reply to the same conversation is
+still on its way. The client names that earlier request in `after`; the page posts
+the requests one after another, so the journal keeps the order pressed. The
+collector sends in journal order and looks at `after` when the turn comes:
+
+- the earlier reply was sent, is scheduled for its own hour or (outside Teams) has
+  an unknown outcome: this one goes;
+- it waits for allowed hours: this one waits with it;
+- it was refused or never arrived: `send_blocked` with
+  `reason:"previous_failed"`. Nothing of it reached transport, the words stay with
+  the owner under Retry.
+
+`sent` is recorded at the transport's receipt line, before the sending command has
+finished its own housekeeping. A client's still unconfirmed hold does not stop its
+own reply: the collector reads the hold first, then the reply.
+
+The other person may edit the message while the owner answers. The collector stores
+the new words and rebases the owner's manual reply to them; another client's hold,
+a deleted or replaced message and every automatic reply still stop.
+
+A failed owner reply goes to the Inbox session with the request ID, the error and
+the step it stopped at. The session looks into the chat and answers with
+`delivery_checked`: `delivered:true` records the receipt, `delivered:false` permits
+one more attempt under the same request ID. No answer means no repeat.
+
 Before submission, the existing connected Graph reader verifies current user and
 the exact text-only chat source against the latest ordered message page; newer
 incoming or outgoing facts reject it. Source errors block before transport.

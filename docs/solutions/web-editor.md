@@ -362,3 +362,12 @@ The number passed as `addView({badge})` counts only unread conversations: those 
 `HUB_CORE` = the live core (`~/agents-hub-main`, flagman main), not the frozen fork. The plugin degrades without fork-only features: no `/api/linkpreview` (link-preview test skips with a reason), no `hub.compose` (the Send-to-Hub button sends directly), no `hub.taskBody`. The shared-core leading slot (`tm-core-leading`) works without the native CSS; its grid (`discard entry attach actions options`, plus an expanded variant) is in `teams.css` and keeps the empty field to one row (78 px at 360 px). Tests that need a fork-only feature use `needs_core_feature` / `core_static` and skip with the missing feature named.
 
 A new control in the folder bar costs 44px in every width and language: «All» made it five folders with unsent replies, and «New message» left the list on a 390px phone and in the 359px list of a 1240px window. Measure each selected folder, with and without the Failed folder, against the list's own width; a red count in a toolbar test is a question about space, not a number to raise.
+
+## The owner's replies queue instead of waiting
+
+The page used to refuse the next reply until the first one had its receipt, and the
+receipt waited for the sending command to exit. Both waits were ours. Keep one
+pending record per conversation as a queue (`{q,ts,next}`), settle by request ID,
+clear the field at the press and put refused words back only into an empty field.
+Post the queue one request at a time: a parallel post can overtake the one it
+follows, and the collector then does not know the request named in `after`.
