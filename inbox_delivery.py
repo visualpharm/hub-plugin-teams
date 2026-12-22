@@ -143,6 +143,11 @@ def claimed(st, rid):
     return next((c for c in store(st)['claims'].values() if c['rid'] == rid),None) if isinstance(rid,str) else None
 
 
+def claim_key(st, rid):
+    """The version key of the latest claim made for this request ID."""
+    return next((k for k,c in reversed(store(st)['claims'].items()) if c['rid'] == rid),None) if isinstance(rid,str) else None
+
+
 def context(st, key):
     db = store(st)
     row = db['items'].get(key)

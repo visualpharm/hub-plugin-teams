@@ -40,6 +40,7 @@ import corrections  # noqa: E402
 import contacts  # noqa: E402
 import hours  # noqa: E402
 import inbox_delivery  # noqa: E402
+import delivery_checks  # noqa: E402
 import inbox_requests  # noqa: E402
 
 import mcp  # noqa: E402
@@ -57,7 +58,7 @@ FAIL_AFTER = 3
 SEEN_MAX = 3000
 POST_MAX = collect.POST_MAX
 PROMPT_MAX = 2000                  # знаков: указания владельца по разбору входящих
-OWNER_KINDS = re.compile(rb'watch|\\"(?:send|react|unreact|cancel|settings|history|ignore|unignore|contacts|send_new|read|edit|delete|hours|hours_for|ask|dismiss|surface|reopen|draft_control|revision_result|manage)\\"')   # посты владельца, которые читает процесс
+OWNER_KINDS = re.compile(rb'watch|\\"(?:send|react|unreact|cancel|settings|history|ignore|unignore|contacts|send_new|read|edit|delete|hours|hours_for|ask|dismiss|surface|reopen|draft_control|revision_result|manage|delivery_checked)\\"')   # посты владельца, которые читает процесс
 DIR_EVERY = 6 * 3600               # список каналов команд перечитываем и заново постим раз в 6 часов: канал плагина
                                    # хранит 500 последних постов, старые списки вытесняются сообщениями
 SCAN_EVERY = 10 * 60               # раз в 10 минут перечитываем чаты за сутки: ответ или реакция владельца на уже
@@ -166,6 +167,11 @@ class Choice:
                 and d.get('channel') == 'session' and isinstance(d.get('sender'),str)):
             self.sends.append({'revision_result':True, **body, '_author':d['sender']})
             return  # the persisted request validates actual Hub identity/generation
+        if (isinstance(body,dict) and body.get('kind') == 'delivery_checked'
+                and d.get('channel') == 'session' and isinstance(d.get('sender'),str)):
+            self.sends.append({'delivery_checked':True, **{k:body[k] for k in ('rid','nonce','delivered','message_id') if k in body},
+                               '_author':d['sender']})
+            return  # delivery_checks.verdict: only the session that was asked, by its nonce
         if not from_owner(d):
             # плагин разбора входящих, которому владелец доверил отправку (sources.json: "triage": "<плагин>"): только
             # send и cancel — и ничего больше; остальное в этом канале — слово владельца
@@ -1356,6 +1362,9 @@ def send_replies(st, reader, queue, put=post, now=None):
             except (ValueError,KeyError) as e:
                 put({'kind':'revision_rejected','rid':q.get('rid'),'error':str(e)})
             continue
+        if q.get('delivery_checked'):
+            delivery_checked(st, reader, q, put, now)
+            continue
         if q.get('draft_control'):
             try:
                 token = inbox_delivery.control(st,q,stamp)
@@ -1477,6 +1486,8 @@ def send_replies(st, reader, queue, put=post, now=None):
                  **({"target": q["target"]} if q.get("target") else {})})
             save(st)
             continue
+        if delivery_checks.eligible(q):
+            delivery_checks.acted(st, q)
         send_one(st, reader, q, put, now)
     for rid, q in list(later.items()):
         if due(q["at"], now):
@@ -1962,29 +1973,32 @@ def send_one(st, reader, q, put=post, now=None):
         put({"kind": "send_blocked", "id": q["id"], "rid": q["rid"], "reason": "previous_failed", "error": PREVIOUS_FAILED})
         return
     emoji = q.get("react")
+    sending(st, q)
     try:
         deliver(st, reader, (st.get("refs") or {}).get(q["id"]), (q.get("text") or "")[:POST_MAX], emoji,
                 files=q.get("files"), reply_to=q.get("reply_to"), quote=q.get("quote"),
                 **({"unset": True} if q.get("unset") else {}))
     except sources.Held as e:
+        settled(st, q["rid"])
         if not emoji and hold(st, q, e.why, put, now):
             return
         put({"kind": failed_kind(q), "id": q["id"], "rid": q["rid"], "error": short(e)})
         return
     except sources.NotSent as e:   # отказ до транспорта доказан — не «итог неизвестен»: черновик с причиной (21.10)
-        put({"kind": "send_blocked", "id": q["id"], "rid": q["rid"], "error": short(e)})
+        send_failed(st, q, {"kind": "send_blocked", "id": q["id"], "rid": q["rid"], "error": short(e)}, e, False, put)
         print(f"teams: ответ {q['rid']} не отправлен (отказ до отправки): {e}", file=sys.stderr, flush=True)
         return
     except sources.Unknown as e:   # ушло ли — неизвестно: владелец сверит чат, повтор вслепую не предлагаем
-        put({"kind": failed_kind(q), "id": q["id"], "rid": q["rid"], "error": short(e), "unresolved": True})
+        send_failed(st, q, {"kind": failed_kind(q), "id": q["id"], "rid": q["rid"], "error": short(e), "unresolved": True}, e, True, put)
         print(f"teams: ответ {q['rid']}: итог отправки неизвестен", file=sys.stderr, flush=True)
         return
     except Exception as e:   # noqa: BLE001
         reader.close()
-        put({"kind": failed_kind(q), "id": q["id"], "rid": q["rid"], "error": short(e)})
+        send_failed(st, q, {"kind": failed_kind(q), "id": q["id"], "rid": q["rid"], "error": short(e)}, e, False, put)
         print(f"teams: {'реакция' if emoji else 'ответ'} {q['rid']} не ушёл: {e}", file=sys.stderr, flush=True)
         return
     at = iso(datetime.now(timezone.utc))
+    settled(st, q["rid"])
     if q.get("unset"):   # снятая реакция не отвечает на сообщение и не открывает его снова
         put({"kind": "unreacted", "id": q["id"], "rid": q["rid"], "emoji": emoji, "at": at})
         return
@@ -1993,6 +2007,98 @@ def send_one(st, reader, q, put=post, now=None):
     put({"kind": "answered", "id": q["id"]})
     (st.get("open") or {}).pop(q["id"], None)
     save(st)
+
+
+def sending(st, q):
+    """The request handed to the transport, durable before it: what is still here after a restart has no known outcome."""
+    if delivery_checks.eligible(q) or q.get("checked"):
+        st.setdefault("sending", {})[q["rid"]] = {k: q[k] for k in (*delivery_checks.KEYS, "checked") if k in q}
+        save(st)
+
+
+def settled(st, rid):
+    (st.get("sending") or {}).pop(rid, None)
+
+
+def send_failed(st, q, event, error, unknown, put):
+    """The script failed on the owner's own reply: the owner sees the state, a session looks into the conversation."""
+    settled(st, q["rid"])
+    row = delivery_checks.begin(st, q, str(error) or type(error).__name__, unknown) if delivery_checks.eligible(q) else None
+    put(event)
+    save(st)
+    if row:
+        ask_check(st, row)
+
+
+def ask_check(st, row):
+    from core import journal
+    try:
+        row["to"] = inbox_requests.triager(journal.load_state(STATE))
+    except Exception:   # noqa: BLE001 — the snapshot is not readable right now: the hub is always there
+        row["to"] = "hub"
+    ref = (st.get("refs") or {}).get(row["q"]["id"]) or {}
+    where = "Teams" if ref.get("chat") or ref.get("channel") else next((n for k, n in (("wa", "WhatsApp"), ("tg", "Telegram"), ("mail", "email")) if ref.get(k)), "chat")
+    to_hub(delivery_checks.prompt(row, NAME, f"{where}, item {row['q']['id']}, address {json.dumps(ref, ensure_ascii=False)[:600]}"), row["to"])
+    row["state"] = "asked"
+    save(st)
+
+
+def recover_sends(st, put=post):
+    """After a restart: a reply cut off inside the transport is reported as unknown and checked, never repeated."""
+    put = archive_after(st, put)
+    for rid, q in list((st.get("sending") or {}).items()):
+        event = {"kind": "send_failed", "id": q["id"], "rid": rid, "error": UNKNOWN_OUTCOME, "unresolved": True}
+        key = inbox_delivery.claim_key(st, rid)
+        if key:
+            inbox_delivery.finish(st, key, "uncertain")
+            event = {"kind": "send_uncertain", "id": q["id"], "rid": rid, "inbox": inbox_delivery.context(st, q["id"]),
+                     "error": "Delivery outcome needs reconciliation; no automatic retry"}
+        event = {**event, **({"target": q["target"]} if q.get("target") else {})}
+        out = (st.get("reply_out") or {}).get(rid)
+        if out:
+            out.update(state="done", event=event)
+        send_failed(st, q, event, UNKNOWN_OUTCOME, True, put)
+    for row in delivery_checks.store(st).values():
+        if row["state"] == "new":   # stopped between the record and the question
+            ask_check(st, row)
+
+
+def delivery_checked(st, reader, v, put, now=None):
+    """The session's verdict: the message is there -> sent; it is not -> one more attempt under the same request ID."""
+    try:
+        row = delivery_checks.verdict(st, v, now.timestamp() if now else None)
+        q = dict(row["q"])
+        ref = (st.get("refs") or {}).get(q["id"]) or {}
+        if q.get("target") and q["target"] != target_of(ref):
+            raise ValueError("The conversation address changed")
+        key = inbox_delivery.claim_key(st, q["rid"])
+        if v["delivered"] and key and not (isinstance(v.get("message_id"), str) and v["message_id"].strip()):
+            raise ValueError("message_id of the delivered Teams message is required")
+    except ValueError as e:
+        put({"kind": "delivery_check_rejected", "rid": v.get("rid"), "error": short(e)})
+        return
+    echo = lambda e: put({**e, **({"target": q["target"]} if q.get("target") and e.get("rid") == q["rid"] else {})})   # noqa: E731
+    row["state"] = "delivered" if v["delivered"] else "resent"   # durable before the transport: never a second repeat
+    if v["delivered"]:
+        if key:
+            inbox_delivery.finish(st, key, "claimed")
+            text = collect.plain(collect.html_body(outgoing_text((q.get("text") or "")[:POST_MAX], q.get("reply_to"), q.get("quote")))["body"]["content"])
+            guarded_sent(st, q, key, {"source": "teams", "id": v["message_id"].strip(), "destination": inbox_delivery.digest(ref)}, text, echo)
+            return
+        event = {"kind": "sent", "id": q["id"], "rid": q["rid"], "at": iso(datetime.now(timezone.utc))}
+        out = (st.get("reply_out") or {}).get(q["rid"])
+        if out:
+            out.update(state="done", event=event)
+        echo(event)
+        echo({"kind": "answered", "id": q["id"]})
+        (st.get("open") or {}).pop(q["id"], None)
+        save(st)
+        return
+    if key:
+        inbox_delivery.finish(st, key, "held")   # proven not submitted: the same claim may be taken once more
+    (st.get("inbox_rejections") or {}).pop(q["rid"], None)
+    save(st)
+    send_one(st, reader, {**q, "checked": True}, put, now)
 
 
 STALE_INBOX='Inbox changed'
@@ -2061,7 +2167,11 @@ def send_guarded(st, reader, q, put=post, now=None):
     except Exception as e:  # noqa: BLE001 — владельцу причина кодом и фразой, в лог — подробность
         print(f"teams: сверка источника {q.get('id')} {q.get('rid')}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         reason=getattr(e,'reason',None) if isinstance(e,SourceGuard) else 'unknown'
-        reject({'kind':'send_blocked','id':q['id'],'rid':q['rid'],'reason':reason,'error':GUARD_PHRASES[reason]})
+        event={'kind':'send_blocked','id':q['id'],'rid':q['rid'],'reason':reason,'error':GUARD_PHRASES[reason]}
+        if reason=='source_unreadable':   # the chat did not open: a fault of ours, not a change the owner should see
+            send_failed(st,q,event,e,False,reject)
+        else:
+            reject(event)
         return
     q=inbox_delivery.rebase(st,q)  # the check above may have saved the edited source text
     try:
@@ -2079,6 +2189,7 @@ def send_guarded(st, reader, q, put=post, now=None):
             save(st)
             put({'kind':'scheduled','id':q['id'],'rid':q['rid'],'at':st['later'][q['rid']]['at'],'held':'hours'})
             return
+    sending(st,q)
     try:
         ref = st['refs'][q['id']]
         result = deliver(st,reader,ref,(q.get('text') or '')[:POST_MAX],
@@ -2086,19 +2197,25 @@ def send_guarded(st, reader, q, put=post, now=None):
         receipt = inbox_delivery.receipt(result,ref)
     except sources.Held as e:
         inbox_delivery.finish(st,claim,'held')  # adapter certifies no submission
+        settled(st,q['rid'])
         save(st)
         if not hold(st,q,e.why,put,now):
             put({'kind':'send_blocked','id':q['id'],'rid':q['rid'],'error':'Source guard retained this reply'})
         return
-    except Exception:  # no claim about whether the transport committed
+    except Exception as e:  # no claim about whether the transport committed
         inbox_delivery.finish(st,claim,'uncertain')
         save(st)
-        put({'kind':'send_uncertain','id':q['id'],'rid':q['rid'],
+        send_failed(st,q,{'kind':'send_uncertain','id':q['id'],'rid':q['rid'],
              'inbox':inbox_delivery.context(st,q['id']),
-             'error':'Delivery outcome needs reconciliation; no automatic retry'})
+             'error':'Delivery outcome needs reconciliation; no automatic retry'},e,True,put)
         return
     sent_text=outgoing_text((q.get('text') or '')[:POST_MAX],q.get('reply_to'),q.get('quote'))
     source_text=collect.plain(collect.html_body(sent_text)['body']['content'])
+    guarded_sent(st,q,claim,receipt,source_text,put)
+
+
+def guarded_sent(st,q,claim,receipt,source_text,put):
+    settled(st,q['rid'])
     inbox_delivery.confirmed(st,claim,receipt,source_text)
     st.setdefault('sent_rids',[]).append(q['rid'])
     (st.get('open') or {}).pop(q['id'],None)
@@ -2216,6 +2333,7 @@ def pause(st, reader, choice, seconds):
 
 def run():
     st, reader = load(), Reader()
+    recover_sends(st)
     choice = Choice(os.path.join(STATE, "journal.jsonl"), st.get("watch"))
     print(f"teams: старт, опрос раз в {POLL} с, состояние {OWN}", file=sys.stderr, flush=True)
     while True:

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-os.environ.setdefault('HUB_STATE_DIR', '/tmp/teams-inbox-delivery-test')
+os.environ['HUB_STATE_DIR'] = '/tmp/teams-inbox-delivery-test'   # never the live hub a session runs under
 import main
 import inbox_delivery as delivery
 

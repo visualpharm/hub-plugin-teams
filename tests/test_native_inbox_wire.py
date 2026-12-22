@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-os.environ.setdefault('HUB_STATE_DIR','/tmp/teams-native-wire-test')
+os.environ['HUB_STATE_DIR']='/tmp/teams-native-wire-test'
 import main
 import inbox_delivery as delivery
 
