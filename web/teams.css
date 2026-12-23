@@ -265,7 +265,9 @@
 .tm-icon-reply { --tm-icon: url("./icons/reply.svg"); }
 .tm-sent-chat > .tm-media { align-items: flex-end; }
 .tm-sent-chat .tm-photo { position: relative; }
-.tm-sent-chat .tm-photo > .tm-native-icon { position: absolute; right: 8px; bottom: 8px; width: 16px; height: 16px; color: #fff; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 3px #000); }
+.tm-sent-chat .tm-photo > .tm-native-icon { position: absolute; z-index: 1; right: 10px; bottom: 10px; width: 16px; height: 16px; color: #fff; }
+/* A shadow of the icon would be cut off by its own mask: the dark plate keeps it seen on a white picture. */
+.tm-sent-chat .tm-photo:has(> .tm-native-icon)::after { content: ""; position: absolute; right: 6px; bottom: 6px; width: 24px; height: 24px; border-radius: 50%; background: rgb(0 0 0 / .6); pointer-events: none; }
 .tm-sent-chat .tm-media-file > .tm-native-icon { flex: none; width: 16px; height: 16px; margin-left: auto; align-self: flex-end; opacity: .8; }
 .tm-sent-chat > .tm-draft-by > .tm-native-icon { width: 16px; height: 16px; margin-left: 5px; vertical-align: text-bottom; }
 .tm-sent-chat.tm-mine-fail > .tm-draft-text { background: #b42318; }

@@ -2846,6 +2846,16 @@ class InboxWebAcceptance(PageInChrome):
                             self.page({'eval':f"document.querySelector('.tm-history').scrollTop={at};true"},{'shot':str(out/f'sent-files-{source}-{theme}-{width}-{i}.png'),'width':width,'height':874})
         self.assertEqual(self.non_history_actions(),[])
 
+    def test_mark_on_a_white_sent_photo_stands_on_a_dark_plate(self):
+        self.seed_inbox(start_editing=False);self.open_external_source('whatsapp')
+        self.sent_files('whatsapp',[('white','',['photo-1.png'],'sent')]);self.open_sent('whatsapp')
+        self.assertTrue(self.page({'until':"document.querySelector('.tm-mine .tm-photo img')?.naturalWidth===300"})[-1]['until'])
+        for theme in ('light','dark'):
+            got=self.page({'media':theme},{'sleep':100},{'eval':"""(()=>{const p=document.querySelector('.tm-mine .tm-photo'),k=p.querySelector('.tm-native-icon'),a=getComputedStyle(p,'::after'),i=getComputedStyle(k);
+              return {plate:a.content!=='none'&&a.position==='absolute',color:a.backgroundColor,icon:i.backgroundColor,over:+i.zIndex>0,
+                round:parseFloat(i.right)-parseFloat(a.right)===4&&parseFloat(i.bottom)-parseFloat(a.bottom)===4&&a.width==='24px'&&i.width==='16px'}})()"""})[-1]['eval']
+            self.assertEqual(got,{'plate':True,'color':'rgba(0, 0, 0, 0.6)','icon':'rgb(255, 255, 255)','over':True,'round':True},(theme,got))
+
     def test_sent_photo_opens_in_the_viewer_and_stays_in_view_when_it_loads(self):
         self.seed_inbox(start_editing=False);self.open_external_source('whatsapp')
         self.sent_files('whatsapp',[(f'fill-{i}','Line of the conversation\n'*6,[],'sent') for i in range(6)]+[('last','',['photo-1.png'],'sent')])
