@@ -1913,7 +1913,7 @@ class InboxWebAcceptance(PageInChrome):
         self.seed_inbox(start_editing=False)
         got=self.recipient_line()
         self.assertIsNotNone(got,'The external reply field has no recipient line')
-        self.assertEqual(got['text'],'Кому Review colleague · Teams');self.assertTrue(got['visible'] and got['inside'] and got['channel'],got)
+        self.assertEqual(got['text'],'Кому Review colleague, Teams');self.assertTrue(got['visible'] and got['inside'] and got['channel'],got)
         self.assertEqual(got['font'],13);self.assertTrue(got['bold'],got)
         self.assertEqual(got['placeholder'],'Ответ');self.assertEqual(got['send'],'Отправить Review colleague')
         empty=got
@@ -1942,7 +1942,7 @@ class InboxWebAcceptance(PageInChrome):
                   {'eval':"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes('Fantix')).click();true"},{'until':"!!document.querySelector('.tm-shared-compose .tm-to-line')"})
         for width,theme in ((402,'light'),(402,'dark'),(1240,'light'),(1240,'dark')):
             self.page({'media':theme},{'viewport':{'width':width,'height':874}})
-            got=self.recipient_line();self.assertTrue(got['text'].startswith('Кому Fantix') and got['text'].endswith(' · Почта'),got)
+            got=self.recipient_line();self.assertTrue(got['text'].startswith('Кому Fantix') and got['text'].endswith(', Почта'),got)
             self.assertTrue(got['visible'] and got['inside'] and got['channel'],(width,got));self.assertEqual(got['overflow'],0)
             self.p14_shot(f'teams-to-mail-long-{theme}-{width}',width)
         # Hub prompts carry no recipient line
@@ -1957,7 +1957,7 @@ class InboxWebAcceptance(PageInChrome):
         self.attach_synthetic_file('review.txt')
         got=self.page({"until":"!!document.querySelector('.tm-shared-compose .pending')"},{"eval":"(()=>{const l=document.querySelector('.tm-shared-compose .tm-to-line').getBoundingClientRect(),p=document.querySelector('.tm-shared-compose .pending').getBoundingClientRect();return l.bottom<=p.top+1})()"})
         self.assertTrue(got[-2]['until'] and got[-1]['eval'],got)
-        self.assertEqual(self.recipient_line()['text'],'Кому Synthetic telegram · Telegram')
+        self.assertEqual(self.recipient_line()['text'],'Кому Synthetic telegram, Telegram')
         for width,theme in ((402,'light'),(1240,'dark')):self.page({'media':theme});self.p14_shot(f'teams-to-attachment-{theme}-{width}',width)
 
     def test_unread_dot_left_one_quick_button_and_phone_icons_name_themselves(self):
