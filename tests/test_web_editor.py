@@ -1410,6 +1410,20 @@ class InboxWebAcceptance(PageInChrome):
                         self.page({'shot':str(out/f'{look}-{theme}-{width}.png'),'width':width,'height':900})
                         if phone: self.page({'eval':"document.querySelector('.tm-close-conversation').click();true"},{'shot':str(out/f'{look}-{theme}-{width}-list.png'),'width':width,'height':900})
 
+    def test_time_in_the_open_row_stands_clear_of_the_edge_of_its_fill(self):
+        self.seed_inbox(start_editing=False, open_editor=False)
+        js = """(()=>{const row=document.querySelector('.tm-person.tm-selected'),fill=getComputedStyle(row,'::before'),b=row.getBoundingClientRect();
+          return {right:b.right-parseFloat(fill.right)-row.querySelector('.tm-age').getBoundingClientRect().right,left:row.querySelector('.tm-from').getBoundingClientRect().left-b.left-parseFloat(fill.left)}})()"""
+        for look in ('classic', 'clean'):
+            init = "localStorage.setItem('hub.theme'," + json.dumps(json.dumps({"id": "core:" + look})) + ")"
+            with self.subTest(look=look):
+                got = self.page({'viewport':{'width':1440,'height':900}},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox','init':init},
+                    {'until':f"document.documentElement.classList.contains('th-clean')==={json.dumps(look=='clean')} && !!document.querySelector('.tm-person')",'ms':15000},
+                    {'eval':"document.querySelector('.tm-person').click();true"},{'until':"!!document.querySelector('.tm-person.tm-selected .tm-age')"},{'eval':js})
+                self.assertTrue(got[-2]['until'],got)
+                self.assertGreaterEqual(got[-1]['eval']['right'],12,got[-1])
+                self.assertGreaterEqual(got[-1]['eval']['left'],12,got[-1])
+
     def test_desktop_conversation_keeps_source_beside_name_without_phone_duplication(self):
         self.seed_inbox(start_editing=False)
         self.feed({'kind':'msg','id':'source-a','contact':'synthetic-account/conversation-a','src':'dm','from':'Review colleague',
