@@ -1415,7 +1415,8 @@ class InboxWebAcceptance(PageInChrome):
         self.feed({'kind':'msg','id':'card-channel','contact':'synthetic/channel','src':'channel','from':'Sample author','where':'Sample team','text':'Sample letter','reply':True,'at':datetime.now(timezone.utc).isoformat()})
         js = """(()=>{const px=n=>parseFloat(getComputedStyle(n).fontSize),left=n=>{const r=document.createRange();r.selectNodeContents(n);return r.getBoundingClientRect().left};
           const name=document.querySelector('.tm-flat .tm-head .tm-from'),source=document.querySelector('.tm-flat .tm-conversation-source'),day=document.querySelector('.tm-flat .tm-divider');
-          return {name:px(name),source:px(source),day:day&&px(day),shift:left(source)-left(name),gray:getComputedStyle(source).color!==getComputedStyle(name).color,label:source.textContent}})()"""
+          return {name:px(name),source:px(source),day:day&&px(day),shift:left(source)-left(name),gray:getComputedStyle(source).color!==getComputedStyle(name).color,label:source.textContent,
+            menu:(()=>{const mid=n=>{const b=n.getBoundingClientRect();return b.top+b.height/2},mark=document.querySelector('.tm-flat .tm-head > .tm-editor-options > summary');return mark&&mid(mark)-mid(name)})()}})()"""
         for look in ('classic', 'clean'):
             init = "localStorage.setItem('hub.theme'," + json.dumps(json.dumps({"id": "core:" + look})) + ")"
             for width in (390, 1440):
@@ -1432,7 +1433,79 @@ class InboxWebAcceptance(PageInChrome):
                     self.assertEqual(card['day'],card['source'],card)
                     self.assertLessEqual(abs(card['shift']),1,card)
                     self.assertTrue(card['gray'],card)
+                    self.assertTrue(card['menu'] is None and width==390 or abs(card['menu'])<=1,card)   # a phone's card has no menu mark
                     self.assertEqual(card['label'],'Teams, Sample team')
+
+    def look_init(self, look):
+        return "localStorage.setItem('hub.theme'," + json.dumps(json.dumps({"id": "core:" + look})) + ")"
+
+    def test_round_quick_button_covers_no_action_on_a_phone(self):
+        self.seed_inbox(start_editing=False, open_editor=False)
+        js = """(()=>{const acts=document.querySelector('.tm-detail .tm-thread > .tm-acts'),row=acts.getBoundingClientRect(),buttons=[...acts.querySelectorAll('.tm-action')].map(n=>n.getBoundingClientRect()).filter(b=>b.width);
+          document.querySelector('.qp-fab')?.remove();const fab=document.createElement('button');fab.className='qp-fab';fab.style.cssText=`position:fixed;right:12px;width:56px;height:56px;top:${row.top-6}px`;document.body.append(fab);
+          const f=fab.getBoundingClientRect(),now=[...acts.querySelectorAll('.tm-action')].map(n=>n.getBoundingClientRect()).filter(b=>b.width);
+          return {count:now.length,before:buttons.length,covered:now.filter(b=>b.right>f.left).length,sizes:now.map(b=>[b.width,b.height]),was:buttons.map(b=>[b.width,b.height]),overflow:now.some(b=>b.left<0)}})()"""
+        for look in ('classic', 'clean'):
+            for width in (360, 390):
+                with self.subTest(look=look, width=width):
+                    got = self.page({'viewport':{'width':width,'height':844}},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox','init':self.look_init(look)},
+                        {'until':f"document.documentElement.classList.contains('th-clean')==={json.dumps(look=='clean')} && !!document.querySelector('.tm-person')",'ms':15000},
+                        {'eval':"document.querySelector('.tm-person').click();true"},{'until':"!!document.querySelector('.tm-detail .tm-thread > .tm-acts .tm-action')"},{'sleep':300},{'eval':js})
+                    row = got[-1]['eval']
+                    self.assertGreater(row['count'],0,row)
+                    self.assertEqual((row['count'],row['covered'],row['overflow']),(row['before'],0,False),row)
+
+    def test_only_a_message_taller_than_two_thirds_of_the_screen_folds_and_an_opened_one_stays_open(self):
+        self.seed_inbox(start_editing=False, open_editor=False)
+        def say(name, lines):
+            self.feed({'kind':'msg','id':name,'contact':'synthetic-account/conversation-a','src':'dm','from':'Review colleague','reply':True,
+                       'text':'\n'.join(f'Line {n} of {name}' for n in range(lines)),'at':datetime.now(timezone.utc).isoformat()})
+        say('medium',12); say('tall',80)
+        state = """(()=>{const of=n=>[...document.querySelectorAll('.tm-detail .tm-line')].find(r=>r.textContent.includes('of '+n)),cut=n=>{const t=of(n).querySelector('.tm-text');return t.scrollHeight>t.clientHeight+2},t=of('tall').querySelector('.tm-text'),b=[...of('tall').querySelectorAll('button')].find(b=>b.textContent==='Читать дальше');
+          return {medium:cut('medium'),tall:cut('tall'),share:t.getBoundingClientRect().height/innerHeight,button:!!b&&b.getBoundingClientRect().height>=44,buttons:[...document.querySelectorAll('.tm-detail button')].filter(b=>b.textContent==='Читать дальше').length}})()"""
+        for width in (390, 1440):
+            with self.subTest(width=width):
+                got = self.page({'viewport':{'width':width,'height':844}},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},{'eval':"sessionStorage.removeItem('hub.inbox.unfolded');true"},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},
+                    {'until':"!!document.querySelector('.tm-person')",'ms':15000},{'eval':"document.querySelector('.tm-person').click();true"},
+                    {'until':"document.querySelector('.tm-detail')?.textContent.includes('of tall')"},{'sleep':300},{'eval':state})
+                shut = got[-1]['eval']
+                self.assertFalse(shut['medium'],shut)
+                self.assertTrue(shut['tall'] and shut['button'],shut)
+                self.assertEqual(shut['buttons'],1,shut)
+                self.assertTrue(.3 < shut['share'] < .6,shut)
+                got = self.page({'eval':"(()=>{const h=document.querySelector('.tm-history'),b=[...h.querySelectorAll('button')].find(b=>b.textContent==='Читать дальше'),t=b.previousElementSibling;b.scrollIntoView({block:'center'});const top=t.getBoundingClientRect().top;b.click();return Math.abs(t.getBoundingClientRect().top-top)})()"},{'eval':state})
+                self.assertLessEqual(got[0]['eval'],1,'opening moved what was being read')
+                self.assertFalse(got[1]['eval']['tall'],got)
+                # neither a click on the words, nor a new message, nor a reload folds it again
+                self.page({'eval':"[...document.querySelectorAll('.tm-detail .tm-text')].find(t=>t.textContent.includes('of tall')).click();true"})
+                say(f'later{width}',1)
+                got = self.page({'until':f"document.querySelector('.tm-detail').textContent.includes('of later{width}')"},{'eval':state},{'eval':'location.reload();true'},{'sleep':500},
+                    {'until':"!!document.querySelector('.tm-person')",'ms':15000},{'eval':"document.querySelector('.tm-detail .tm-line')||document.querySelector('.tm-person').click();true"},
+                    {'until':"document.querySelector('.tm-detail')?.textContent.includes('of tall')"},{'sleep':300},{'eval':state})
+                self.assertFalse(got[1]['eval']['tall'],got[1])
+                self.assertFalse(got[-1]['eval']['tall'],got[-1])
+
+    def test_wide_name_begins_where_the_messages_do(self):
+        self.seed_inbox(start_editing=False, open_editor=False)
+        js = """(()=>{const left=n=>{const r=document.createRange();r.selectNodeContents(n);return r.getBoundingClientRect().left};
+          return left(document.querySelector('.tm-detail .tm-head .tm-from'))-document.querySelector('.tm-detail .tm-line .tm-text').getBoundingClientRect().left})()"""
+        for look in ('classic', 'clean'):
+            with self.subTest(look=look):
+                got = self.page({'viewport':{'width':1440,'height':900}},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox','init':self.look_init(look)},
+                    {'until':f"document.documentElement.classList.contains('th-clean')==={json.dumps(look=='clean')} && !!document.querySelector('.tm-person')",'ms':15000},
+                    {'eval':"document.querySelector('.tm-person').click();true"},{'until':"!!document.querySelector('.tm-detail .tm-line .tm-text')"},{'sleep':200},{'eval':js})
+                self.assertTrue(0 <= got[-1]['eval'] <= 6,got[-1])
+
+    def test_day_stands_close_under_the_note_with_and_without_the_loading_words(self):
+        self.seed_inbox(start_editing=False, open_editor=False)
+        js = """(()=>{const h=document.createElement('div');h.className='tm-history';h.innerHTML='<div class="tm-note-box"><button class="tm-note-toggle">Why</button></div><div class="tm-history-top"></div><div class="tm-divider">Today</div>';
+          document.querySelector('.tm-detail').append(h);const gap=()=>h.querySelector('.tm-divider').getBoundingClientRect().top-h.querySelector('.tm-note-box').getBoundingClientRect().bottom,empty=gap();
+          h.querySelector('.tm-history-top').innerHTML='<span class="tm-spinner"></span><span>Loading</span>';const words=gap();h.remove();return {empty,words}})()"""
+        for width in (390, 1440):
+            with self.subTest(width=width):
+                got = self.page({'viewport':{'width':width,'height':844}},{'sleep':200},{'eval':js})[-1]['eval']
+                self.assertLessEqual(got['empty'],24,got)
+                self.assertEqual(got['empty'],got['words'],got)
 
     def test_time_in_the_open_row_stands_clear_of_the_edge_of_its_fill(self):
         self.seed_inbox(start_editing=False, open_editor=False)

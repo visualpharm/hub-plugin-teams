@@ -1949,11 +1949,7 @@ function line(m, source=m, named=false) {
   // the letter's words are one message for the core's selection (Plugin API 1.37): a triple click takes all of them, not
   // one line, and a selected piece gets the bar with "Copy"; the quoted message above them stays out
   const body=messageBody({...m, text:messageText(m)});body.dataset.hubMessage="";text.append(body);
-  if (!hub.taskBody && (m.text.length > 400 || m.text.split("\n").length > 6)) {
-    text.classList.add("tm-clamp");
-    text.addEventListener("click", () => text.classList.toggle("tm-clamp"));
-    text.title = T("Нажмите, чтобы развернуть","Click to expand");
-  }
+  if (!hub.taskBody && !unfolded.has(m.id)) text.dataset.fold=m.id;   // foldLong measures it once it is on the page
   if(typeof m.fwd==="string" && m.fwd)row.append(el("span","tm-forwarded",`${T("Переслано от","Forwarded from")} ${m.fwd}`));
   if (messageText(m).trim() || text.querySelector('.tm-quote')) row.append(text);
   if (mediaList(m).length) row.append(mediaBody(m));
@@ -3321,6 +3317,32 @@ function syncChildren(parent,nodes) {
   });
 }
 
+// Only a message taller than two thirds of the screen is folded, to half of it, with a visible button under it. Once
+// opened it stays open (kept for a reload of this tab too): no second click folds it, nor a repaint.
+const UNFOLDED="hub.inbox.unfolded";
+const unfolded=new Set((() => { try { const ids=JSON.parse(sessionStorage.getItem(UNFOLDED)); return Array.isArray(ids) ? ids : []; } catch { return []; } })());
+const screenSize={width:0,height:0};   // the tallest seen at this width: a phone's keyboard must not fold what is being read
+function foldLong(root) {
+  if (innerWidth!==screenSize.width) { screenSize.width=innerWidth; screenSize.height=0; }
+  const screen=screenSize.height=Math.max(screenSize.height,innerHeight);
+  const long=[...root.querySelectorAll(".tm-text[data-fold]:not(.tm-folded)")]
+    .map(text=>({text,height:text.getBoundingClientRect().height,line:parseFloat(getComputedStyle(text).lineHeight) || 20}))
+    .filter(({height})=>height>screen*2/3);
+  for (const {text,line} of long) {
+    text.style.setProperty("--tm-lines",Math.floor(screen/2/line));
+    text.classList.add("tm-folded");
+    const more=button(T("Читать дальше","Read more","Leer más"),"quiet tm-read-more",() => {
+      unfolded.add(text.dataset.fold);
+      try { sessionStorage.setItem(UNFOLDED,JSON.stringify([...unfolded].slice(-200))); } catch { /* private mode: until the reload */ }
+      const history=text.closest(".tm-history"), at=history?.scrollTop, row=text.closest(".tm-line");
+      text.classList.remove("tm-folded"); delete text.dataset.fold; more.remove();
+      if (history) history.scrollTop=at;   // what was being read stays where it was
+      row?.focus({preventScroll:true});
+    });
+    text.after(more);
+  }
+}
+
 function updateConversation(next,back,key) {
   const previous=ui.detail.querySelector(':scope > .tm-thread');
   if(!previous || previous.dataset.conversation!==key) {
@@ -3473,6 +3495,7 @@ function paintAll() {
     const mine = items.filter((m) => conversationKey(m) === dmPerson).sort((a, b) => (a.at < b.at ? -1 : 1));
     ui.list.replaceChildren(...rows());
     updateConversation(thread(mine),back,dmPerson);
+    foldLong(ui.detail);
     if (toBottom) { const h = ui.detail.querySelector('.tm-history'); h.scrollTop = h.scrollHeight; toBottom = false; }
   } else if (grouped) {
     ui.list.replaceChildren(...rows());
@@ -3483,6 +3506,7 @@ function paintAll() {
       visible.sort((a,b) => activity.get(b).at-activity.get(a).at || activity.get(b).sequence-activity.get(a).sequence);
     }
     ui.list.replaceChildren(...(visible.length ? visible.map((m) => thread([m],false)) : [noSearchResults()]));
+    foldLong(ui.list);
   }
   if (loaded && tab === "archive" && !(grouped && dmPerson) && !searchQuery) { const ignoredBox = ignoredSection(); if (ignoredBox) { ui.list.querySelector(":scope > .tm-empty")?.remove(); ui.list.append(ignoredBox); } }
 }

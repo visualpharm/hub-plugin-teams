@@ -44,6 +44,8 @@
 .tm-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .tm-text.tm-task-text { white-space: normal; min-width: 0; }
 .tm-text.tm-clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.tm-text.tm-folded { display: -webkit-box; -webkit-line-clamp: var(--tm-lines, 20); -webkit-box-orient: vertical; overflow: hidden; }
+.tm .btn.tm-read-more { min-height: 44px; padding: 0 var(--space-4); border: 0; background: none; color: var(--primary); font-size: inherit; font-weight: 600; }
 .tm-note { margin: 0; color: var(--muted-foreground); font-size: var(--text-xs); }
 .tm-draft-by { color: var(--muted-foreground); font-size: var(--text-xs); margin-bottom: var(--space-1); }
 .tm-draft-text { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -236,7 +238,7 @@
 .tm-line > .tm-text { padding: var(--space-3) var(--space-4); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xl) var(--space-1); background: var(--front-soft); max-width: calc(100% - 48px); box-sizing: border-box; }
 .tm-line.tm-own { align-items: flex-end; }
 /* обрезанный по строкам пузырь: вертикальный отступ — прозрачной рамкой, иначе под последней строкой видна седьмая (overflow режет по краю padding) */
-.tm-line > .tm-text.tm-clamp { padding-block: 0; border-block: var(--space-3) solid transparent; }
+.tm-line > .tm-text.tm-folded { padding-block: 0; border-block: var(--space-3) solid transparent; }
 .tm-line.tm-own > .tm-text { border-radius: var(--radius-xl) var(--radius-xl) var(--space-1) var(--radius-xl); background: var(--front-soft); }
 .tm-line.tm-own > .tm-text a, .tm-line.tm-own > .tm-text a * { color: inherit; }
 .tm-sent-chat { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-left: 48px; padding: 0; background: transparent; }
@@ -910,3 +912,15 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 .tm-detail .tm-head .tm-from { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--foreground); }
 .tm-narrow .tm-detail .tm-head .tm-from { font-size: 17px; }
 .tm-head :is(.ago, .tm-age, .tm-header-source), .tm-where, .tm-draft-by, .tm-note, .tm-hint, .tm .tm-divider, .tm .tm-history-top { font-size: var(--tm-second); }
+
+/* The round quick button stands at the right end of the actions' row, as on a computer: the row leaves it its place, so
+   it covers neither a button nor the words above. */
+:root:has(.qp-fab:not([hidden])) .tm-narrow .tm-detail > .tm-thread > .tm-acts { padding-right: 60px; }
+:root:has(.qp-fab:not([hidden])) .tm-narrow .tm-detail > .tm-thread > .tm-reactions { margin-right: 60px; }
+/* No close button in the head of a wide page: the name begins where the messages do. */
+.tm-container:not(.tm-narrow) .tm-detail > .tm-thread > .tm-head { padding-left: var(--space-1); }
+.tm-container:not(.tm-narrow) .tm-detail .tm-title-options > summary { justify-content: flex-start; padding-inline: 0; }
+.tm-flat .tm-head { align-items: center; }
+/* Between the note and the day: one line of a constant height, with or without its words, so loading moves nothing. */
+.tm-detail .tm-history > .tm-note-box ~ .tm-history-top { min-height: 20px; line-height: 20px; margin-block: -10px; }
+.tm-detail .tm-history > .tm-note-box ~ .tm-history-top + .tm-divider { margin-top: 0; }
