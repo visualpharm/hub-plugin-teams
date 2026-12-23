@@ -3351,6 +3351,18 @@ class InboxWebAcceptance(PageInChrome):
         self.assertIn('Retain this transcript',got['text']);self.assertTrue(got['native']);self.assertIn(got['label'],('Play','Воспроизвести'));self.assertGreaterEqual(got['width'],44);self.assertGreaterEqual(got['height'],44)
         self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post'])
 
+    def test_play_mark_of_a_voice_message_reads_on_its_circle_in_both_themes(self):
+        self.seed_inbox(start_editing=False)
+        self.feed({'kind':'thread','id':'source-a','part':0,'of':1,'more':False,'items':[{'id':'voice','text':'','media':[{'kind':'voice','url':'/api/file?path=missing-voice.wav','dur':6}],'at':datetime.now(timezone.utc).isoformat()}]})
+        js = """(()=>{const g=document.querySelector('.tm-voice-glyph'),c=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+          const lum=x=>{c.fillStyle=x;c.fillRect(0,0,1,1);const v=[...c.getImageData(0,0,1,1).data].slice(0,3).map(n=>(n/=255)<=.03928?n/12.92:((n+.055)/1.055)**2.4);return .2126*v[0]+.7152*v[1]+.0722*v[2]};
+          const x=[lum(getComputedStyle(g).backgroundColor),lum(getComputedStyle(g,'::after').backgroundColor)].sort((a,b)=>b-a);return (x[0]+.05)/(x[1]+.05)})()"""
+        for theme in ('light', 'dark'):
+            with self.subTest(theme=theme):
+                got = self.page({'media':theme},{'until':"!!document.querySelector('.tm-voice-glyph')"},{'eval':js})
+                self.assertTrue(got[1]['until'],got)
+                self.assertGreaterEqual(got[-1]['eval'],4.5,got[-1])
+
     def test_old_string_voice_duration_and_video_without_cover_is_a_plate(self):
         self.seed_inbox(start_editing=False)
         self.queued('history')

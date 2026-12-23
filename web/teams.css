@@ -185,7 +185,7 @@
 .tm-voice audio[hidden] { display: none; }
 .tm-voice-controls { display: flex; align-items: center; gap: 4px; }
 .tm-voice-play { width: 44px; height: 44px; flex: none; padding: 6px; border: 0; background: transparent; color: #fff; cursor: pointer; }
-.tm-voice-glyph { display: block; position: relative; width: 32px; height: 32px; background: var(--primary); border-radius: 50%; }
+.tm-voice-glyph { display: block; position: relative; width: 32px; height: 32px; background: var(--tm-folder-selected); border-radius: 50%; }
 .tm-voice-glyph::after { content: ""; position: absolute; inset: 5px; background: currentColor; mask: url('icons/play.svg') center / contain no-repeat; }
 .tm-playing .tm-voice-glyph::after { mask-image: url('icons/pause.svg'); }
 .tm-voice-seek { appearance: none; -webkit-appearance: none; flex: 1; width: 0; min-width: 32px; height: 44px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
