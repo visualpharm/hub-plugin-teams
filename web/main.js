@@ -3322,20 +3322,28 @@ function syncChildren(parent,nodes) {
 const UNFOLDED="hub.inbox.unfolded";
 const unfolded=new Set((() => { try { const ids=JSON.parse(sessionStorage.getItem(UNFOLDED)); return Array.isArray(ids) ? ids : []; } catch { return []; } })());
 const screenSize={width:0,height:0};   // the tallest seen at this width: a phone's keyboard must not fold what is being read
+// The height that ends after the last whole line within `limit`: the button under it says there is more, so no ellipsis.
+function wholeLines(text,limit) {
+  const range=document.createRange(); range.selectNodeContents(text);
+  const top=text.getBoundingClientRect().top, style=getComputedStyle(text), line=parseFloat(style.lineHeight) || 20;
+  let end=0;
+  for (const r of range.getClientRects()) if (r.width && r.height<=line*1.5 && r.bottom-top<=limit) end=Math.max(end,r.bottom-top+Math.max(0,line-r.height)/2);
+  return Math.round((end || limit)+parseFloat(style.paddingBottom));
+}
 function foldLong(root) {
   if (innerWidth!==screenSize.width) { screenSize.width=innerWidth; screenSize.height=0; }
   const screen=screenSize.height=Math.max(screenSize.height,innerHeight);
   const long=[...root.querySelectorAll(".tm-text[data-fold]:not(.tm-folded)")]
-    .map(text=>({text,height:text.getBoundingClientRect().height,line:parseFloat(getComputedStyle(text).lineHeight) || 20}))
-    .filter(({height})=>height>screen*2/3);
-  for (const {text,line} of long) {
-    text.style.setProperty("--tm-lines",Math.floor(screen/2/line));
+    .filter(text=>text.getBoundingClientRect().height>screen*2/3)
+    .map(text=>({text,height:wholeLines(text,screen/2)}));
+  for (const {text,height} of long) {
+    text.style.maxHeight=`${height}px`;
     text.classList.add("tm-folded");
     const more=button(T("Читать дальше","Read more","Leer más"),"quiet tm-read-more",() => {
       unfolded.add(text.dataset.fold);
       try { sessionStorage.setItem(UNFOLDED,JSON.stringify([...unfolded].slice(-200))); } catch { /* private mode: until the reload */ }
       const history=text.closest(".tm-history"), at=history?.scrollTop, row=text.closest(".tm-line");
-      text.classList.remove("tm-folded"); delete text.dataset.fold; more.remove();
+      text.classList.remove("tm-folded"); text.style.maxHeight=""; delete text.dataset.fold; more.remove();
       if (history) history.scrollTop=at;   // what was being read stays where it was
       row?.focus({preventScroll:true});
     });

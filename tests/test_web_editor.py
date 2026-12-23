@@ -1462,7 +1462,7 @@ class InboxWebAcceptance(PageInChrome):
                        'text':'\n'.join(f'Line {n} of {name}' for n in range(lines)),'at':datetime.now(timezone.utc).isoformat()})
         say('medium',12); say('tall',80)
         state = """(()=>{const of=n=>[...document.querySelectorAll('.tm-detail .tm-line')].find(r=>r.textContent.includes('of '+n)),cut=n=>{const t=of(n).querySelector('.tm-text');return t.scrollHeight>t.clientHeight+2},t=of('tall').querySelector('.tm-text'),b=[...of('tall').querySelectorAll('button')].find(b=>b.textContent==='Читать дальше');
-          return {medium:cut('medium'),tall:cut('tall'),share:t.getBoundingClientRect().height/innerHeight,button:!!b&&b.getBoundingClientRect().height>=44,buttons:[...document.querySelectorAll('.tm-detail button')].filter(b=>b.textContent==='Читать дальше').length}})()"""
+          return {medium:cut('medium'),tall:cut('tall'),share:t.getBoundingClientRect().height/innerHeight,dots:getComputedStyle(t).webkitLineClamp,split:(()=>{const g=document.createRange();g.selectNodeContents(t);const b=t.getBoundingClientRect().bottom-parseFloat(getComputedStyle(t).borderBottomWidth);return [...g.getClientRects()].filter(q=>q.width&&q.height<40&&q.top<b-1&&q.bottom>b+1).length})(),button:!!b&&b.getBoundingClientRect().height>=44,buttons:[...document.querySelectorAll('.tm-detail button')].filter(b=>b.textContent==='Читать дальше').length}})()"""
         for width in (390, 1440):
             with self.subTest(width=width):
                 got = self.page({'viewport':{'width':width,'height':844}},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},{'eval':"sessionStorage.removeItem('hub.inbox.unfolded');true"},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},
@@ -1472,6 +1472,7 @@ class InboxWebAcceptance(PageInChrome):
                 self.assertFalse(shut['medium'],shut)
                 self.assertTrue(shut['tall'] and shut['button'],shut)
                 self.assertEqual(shut['buttons'],1,shut)
+                self.assertEqual((shut['dots'],shut['split']),('none',0),shut)   # no ellipsis over the button, no line cut in half
                 self.assertTrue(.3 < shut['share'] < .6,shut)
                 got = self.page({'eval':"(()=>{const h=document.querySelector('.tm-history'),b=[...h.querySelectorAll('button')].find(b=>b.textContent==='Читать дальше'),t=b.previousElementSibling;b.scrollIntoView({block:'center'});const top=t.getBoundingClientRect().top;b.click();return Math.abs(t.getBoundingClientRect().top-top)})()"},{'eval':state})
                 self.assertLessEqual(got[0]['eval'],1,'opening moved what was being read')

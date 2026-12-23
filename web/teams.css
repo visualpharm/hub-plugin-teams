@@ -44,7 +44,7 @@
 .tm-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .tm-text.tm-task-text { white-space: normal; min-width: 0; }
 .tm-text.tm-clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
-.tm-text.tm-folded { display: -webkit-box; -webkit-line-clamp: var(--tm-lines, 20); -webkit-box-orient: vertical; overflow: hidden; }
+.tm-text.tm-folded { overflow: hidden; }
 .tm .btn.tm-read-more { min-height: 44px; padding: 0 var(--space-4); border: 0; background: none; color: var(--primary); font-size: inherit; font-weight: 600; }
 .tm-container:not(.tm-narrow) .tm-detail .btn.tm-read-more { font-size: 14px; }
 .tm-note { margin: 0; color: var(--muted-foreground); font-size: var(--text-xs); }
