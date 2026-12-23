@@ -2066,16 +2066,17 @@ function startCompose(m, text, why = "", focus = true) {
     state.enqueue({rid:q.rid,token:q.inbox,text:q.text,target:q.target,at:q.at,files:q.files,state:known==="wait" ? "queued" : known==="later" ? "scheduled" : "unresolved"});
   }
   if (state) editorStates.set(m.id, state);
-  // Before the channel is read a field cannot show files: they are held aside, typing never drops them from the draft.
+  // Before the channel is read a field cannot show files: they are held aside until it is
+  // built anew (reshapeCompose), typing never drops them from the draft.
   const files = !away && saved?.files || [];
   const st = { text, why, state, suggested, offerTs, files: acceptsFiles(m) ? files : [], held: historyAvailable ? [] : files };
   composing.set(m.id, st);
   if (focus) focusId = m.id;
 }
 
-const heldFiles = st => !historyAvailable && st.held?.length ? st.held : null;
+const heldFiles = st => st.held?.length ? st.held : null;
 const whileSending = (st, send) => async reply => { st.sending=true;try { return await send(reply); } finally { st.sending=false; } };
-const fieldEmpty = (m, st) => !!st && !replyBody(st.text,m).trim() && !st.files?.length && !st.uploading;
+const fieldEmpty = (m, st) => !!st && !replyBody(st.text,m).trim() && !st.files?.length && !heldFiles(st) && !st.uploading;
 function fillReply(m, text, files, pendingRid) {
   const st = composing.get(m.id);
   saveDraft(m,text,pendingRid,files);
@@ -2624,7 +2625,9 @@ function replacedBy(oldId, m) {
 const composeShape = m => JSON.stringify([acceptsFiles(m), guardedReply(m)]);
 function reshapeCompose(m) {
   const st = m && composing.get(m.id);
-  if (!st?.shape || st.shape === composeShape(m) || st.state || st.files?.length || st.uploading || st.closing || st.sending) return;
+  if (st?.held?.length && historyAvailable && !acceptsFiles(m)) st.held = [];   // read, and it takes text only
+  if (st?.held?.length && !st.shape && historyAvailable) { st.files = st.held;st.held = [];return; }   // not drawn yet: it will be drawn with them
+  if (!st?.shape || st.shape === composeShape(m) && !heldFiles(st) || st.state || st.files?.length || st.uploading || st.closing || st.sending) return;
   const focused = !!st.root?.contains(document.activeElement);
   composing.delete(m.id);
   openCompose(m, st.suggested ? undefined : st.text, st.why, focused);

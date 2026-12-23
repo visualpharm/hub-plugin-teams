@@ -789,6 +789,9 @@ class InboxWebAcceptance(PageInChrome):
     # The feed is held at the door, as on a slow hub: the page shows the kept list until __open().
     SLOW_FEED="(()=>{const f=window.fetch;let open;const door=new Promise(r=>open=r);window.__open=()=>{open();return true};window.fetch=async(...a)=>{if(String(a[0]?.url||a[0]).includes('/feed'))await door;return f(...a)}})()"
 
+    # The feed is caught half applied: the first read receipt in it waits for __finish().
+    STALL="(()=>{const l=navigator.locks,r=l.request.bind(l);let open;const door=new Promise(x=>open=x);window.__finish=()=>{open();return true};Object.defineProperty(navigator,'locks',{value:{request:async(n,...a)=>{if(String(n).startsWith('hub.inbox.provider-read:')){window.__stalled=true;await door;}return r(n,...a)},query:()=>l.query()}})})()"
+
     def reload_with(self, source, init, *after):
         """The page opened anew with `init`; the conversation is pressed in the list that is there first."""
         return self.page({'go':'about:blank'},{'until':"location.href==='about:blank'"},{'init':init},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},
@@ -814,21 +817,42 @@ class InboxWebAcceptance(PageInChrome):
     def test_file_of_the_next_reply_returns_while_the_first_is_on_its_way(self):
         self.seed_inbox(start_editing=False)
         self.open_external_source('whatsapp');self.edit('First reply')
-        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"});self.queued('send')
+        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"});first=self.queued('send')
         self.edit('Next reply');self.attach_synthetic_file('next.txt')
         got=self.reload_with('whatsapp',self.SLOW_FEED,{'until':"document.querySelector('.tm-shared-compose textarea')?.value==='Next reply'"},{'eval':'window.__open()'},{'until':self.CHIP+".includes('next.txt')"})
         self.assertTrue(got[-3]['until']);self.assertTrue(got[-1]['until'],self.page({'eval':self.STORED})[-1])
         self.edit('Next reply and more')
         self.assertIn(['Next reply and more',['next.txt']],self.page({'eval':self.STORED})[-1]['eval'])
+        self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post' and json.loads(e['data']['text']).get('kind')=='send'],'the reload sent the first reply again')
+        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"});second=self.queued('send')
+        self.assertNotEqual(second['rid'],first['rid']);self.assertEqual((first.get('files') or [],second['text']),([],'Next reply and more'))
+        self.assertEqual([Path(f).name.endswith('next.txt') for f in second['files']],[True])
+        self.page({'sleep':500});self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post' and json.loads(e['data']['text']).get('kind')=='send'],'sent twice')
 
     def test_conversation_opened_while_the_feed_is_read_stays_open(self):
         self.seed_inbox(start_editing=False)
         self.feed({'kind':'read','id':'none','ids':[],'rid':'read-before'})
-        self.open_external_source('telegram');self.edit('Kept draft')
-        stall="(()=>{const l=navigator.locks,r=l.request.bind(l);let open;const door=new Promise(x=>open=x);window.__open=()=>{open();return true};Object.defineProperty(navigator,'locks',{value:{request:async(n,...a)=>{if(String(n).startsWith('hub.inbox.provider-read:')){window.__stalled=true;await door;}return r(n,...a)},query:()=>l.query()}})})()"
-        got=self.reload_with('telegram',stall,{'eval':'window.__stalled===true'},{'sleep':200},{'eval':'window.__open()'},{'until':"document.querySelector('.tm-shared-compose textarea')?.value==='Kept draft'"})
-        self.assertTrue(got[-4]['eval'],'the feed was not caught half read')
-        self.assertTrue(got[-1]['until'],'the conversation closed by itself')
+        self.open_external_source('telegram');self.edit('Kept draft');self.attach_synthetic_file('kept.txt')
+        got=self.reload_with('telegram',self.STALL,{'eval':'window.__stalled===true'},{'sleep':200})
+        self.assertTrue(got[-2]['eval'],'the feed was not caught half read')
+        self.page({'eval':'window.__finish()'})
+        self.assertTrue(self.page({'until':"document.querySelector('.tm-shared-compose textarea')?.value==='Kept draft'"})[-1]['until'],'the conversation closed by itself')
+        self.assertTrue(self.page({'until':self.CHIP+".includes('kept.txt')"})[-1]['until'],self.page({'eval':self.STORED})[-1])
+
+    def test_words_typed_while_the_feed_is_half_read_keep_the_drafts_file(self):
+        # The channel's settings are applied already, the rest of the feed is not: the field is still the one without files.
+        self.seed_inbox(start_editing=False)
+        self.feed({'kind':'config','v':3,'inbox_protocol':{'version':1,'editor_cas':True}})
+        self.open_external_source('telegram');self.edit('Kept draft');self.attach_synthetic_file('kept.txt')
+        self.feed({'kind':'read','id':'none','ids':[],'rid':'read-late'})
+        got=self.reload_with('telegram',self.SLOW_FEED+";"+self.STALL,{'until':"document.querySelector('.tm-shared-compose textarea')?.value==='Kept draft'"},{'eval':self.CHIP},{'eval':'window.__open()'},{'until':'window.__stalled===true'})
+        self.assertTrue(got[-4]['until'] and got[-1]['until'],got[-4:]);self.assertEqual(got[-3]['eval'],'')
+        self.edit('Kept draft and more')
+        self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"},{'sleep':300})
+        self.assertEqual(self.page({'eval':self.STORED})[-1]['eval'],[['Kept draft and more',['kept.txt']]])
+        self.page({'eval':'window.__finish()'})
+        self.assertTrue(self.page({'until':self.CHIP+".includes('kept.txt')"})[-1]['until'],self.page({'eval':self.STORED})[-1])
+        self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post' and json.loads(e['data']['text']).get('kind')=='send'])
 
     def test_outgoing_emphasis_matches_native_without_changing_reply_text(self):
         self.seed_inbox(start_editing=False)
