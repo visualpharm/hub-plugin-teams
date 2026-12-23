@@ -4,8 +4,11 @@ const same = (a, b) => valid(a) && valid(b) && a.version === b.version && a.edit
 // The collector refused before transport only because the CAS version moved (another client, a new hub draft).
 // the pressed reply goes once more by itself; any other refusal stays "not sent".
 const STALE = /^Inbox changed/;
+// The page's own limit for one request (the core takes 20,000 characters). The list of lines on screen (seen) is not
+// counted: a long talk must not shorten the reply; 200 lines are under 3,000 characters.
+export const tooLong = (q) => JSON.stringify({ ...q, seen: undefined }).length > 1900;
 export function boundedRequest(q) {
-  if (JSON.stringify(q).length > 1900) throw Error("Shorten the instruction or reply before sending.");
+  if (tooLong(q)) throw Error("Shorten the instruction or reply before sending.");
   return q;
 }
 export class InboxEditor {
@@ -92,12 +95,13 @@ export class InboxEditor {
     return q;
   }
   // files: uploaded paths of the reply; they travel with the send and with its one automatic resend.
-  send(rid, text, {at, target, files} = {}) {
+  // seen: the lines after the answered message on screen at the press (docs/inbox-management.md); the resend keeps it.
+  send(rid, text, {at, target, files, seen} = {}) {
     this.canSend();
     if (!text.trim()) throw Error("Write your reply first.");
     const token = this.queued()?.token || this.token;
-    const q = boundedRequest({ kind: "send", id: this.id, rid, inbox: token, editor: this.editor, text, ...(at ? {at} : {}), ...(target ? {target} : {}), ...(files?.length ? {files} : {}) });
-    this.enqueue({ rid, token, text, target, at, files, state: "queued", revision: this.revision });
+    const q = boundedRequest({ kind: "send", id: this.id, rid, inbox: token, editor: this.editor, text, ...(at ? {at} : {}), ...(target ? {target} : {}), ...(seen ? {seen} : {}), ...(files?.length ? {files} : {}) });
+    this.enqueue({ rid, token, text, target, at, files, seen, state: "queued", revision: this.revision });
     return q;
   }
   // The one automatic resend after a CAS-only refusal: same text and target, new rid, current token, replaces.
@@ -107,8 +111,8 @@ export class InboxEditor {
     this.retry = null;
     try { this.canSend(); } catch (e) { this.retry = r; throw e; }
     const q = boundedRequest({ kind: "send", id: this.id, rid, inbox: this.token, editor: this.editor, text: r.text,
-      replaces: r.replaces, ...(r.target ? {target: r.target} : {}), ...(r.files?.length ? {files: r.files} : {}) });
-    this.enqueue({ rid, token: this.token, text: r.text, target: r.target, files: r.files, state: "queued", resend: true, revision: this.revision });
+      replaces: r.replaces, ...(r.target ? {target: r.target} : {}), ...(r.seen ? {seen: r.seen} : {}), ...(r.files?.length ? {files: r.files} : {}) });
+    this.enqueue({ rid, token: this.token, text: r.text, target: r.target, files: r.files, seen: r.seen, state: "queued", resend: true, revision: this.revision });
     return q;
   }
   giveUp(error) {
@@ -165,7 +169,7 @@ export class InboxEditor {
       if (d.kind === "send_blocked" && STALE.test(d.error || "") && row.state === "queued" && !row.resend && !row.at && !this.queued()
           && !this.changed && valid(d.inbox) && (!valid(this.token) || d.inbox.edit_version >= this.token.edit_version)) {
         this.token = d.inbox; this.needsHold = !(d.inbox.held && d.inbox.holder === this.editor);
-        this.retry = { replaces: d.rid, text: row.text, target: row.target, ...(row.files?.length ? {files: row.files} : {}) }; this.error = ""; return true;
+        this.retry = { replaces: d.rid, text: row.text, target: row.target, ...(row.seen ? {seen: row.seen} : {}), ...(row.files?.length ? {files: row.files} : {}) }; this.error = ""; return true;
       }
       if (head && !this.queued()) this.error = d.error || "The reply was not sent.";
       return true;

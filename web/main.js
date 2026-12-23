@@ -11,7 +11,8 @@ import { T, bindHub } from "./ui-text.js";
 import { sourceAlert, reconnectAsk, plain } from "./source-alert.js";
 import { replyText } from "./reply-text.js";
 import { decorateValues, valueElement } from "./copy-values.js";
-import { InboxEditor, boundedRequest } from "./editor-state.js";
+import { InboxEditor, boundedRequest, tooLong } from "./editor-state.js";
+import { refusal, sentence } from "./refusals.js";
 import * as holdGuard from "./hold-guard.js";
 import { openLightbox } from "/static/js/lightbox.js";
 import { newMessage } from "./new-message.js";
@@ -354,6 +355,7 @@ function historyFact(d, post) {
     return;
   }
   if (!Number.isInteger(d.part) || !Number.isInteger(d.of) || d.of<1 || d.of>100 || d.part<0 || d.part>=d.of || !Array.isArray(d.items)) return;
+  if (d.newer===true) return newerFact(d,h);
   if (h.loading && (d.before || null)!==h.before) return;
   if (d.part===0) { h.parts=new Map();h.batch=d.before || null;h.of=d.of; }
   if (h.of!==d.of || h.batch!==(d.before || null)) return;
@@ -377,6 +379,45 @@ function historyFact(d, post) {
   h.loading=false;h.error="";h.tries=0;clearTimeout(h.retryTimer);h.more=d.more===true;h.request=null;h.parts.clear();clearTimeout(h.timer);
   anchorHistory=d.id;   // раннее встало над прочитанным: paint() держит читаемое место
 }
+// The lines a refused reply had not seen (send.seen): they join what is shown and touch no page being loaded.
+function newerFact(d,h) {
+  if (d.part===0) h.newer=new Map();
+  h.newer?.set(d.part,d.items.filter(t=>t && typeof t==='object'));
+  if (h.newer?.size!==d.of) return;
+  const fresh=[...h.newer.values()].flat(), ids=new Set(fresh.map(t=>t.id).filter(Boolean));
+  h.newer=null;
+  const shown=new Set(seenNow(msgs.get(d.id)) || []), first=fresh.filter(t=>Date.parse(t.at)>Date.parse(msgs.get(d.id).at) && !shown.has(Date.parse(t.at))).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))[0];
+  if (first) scrollToNew={id:d.id,at:Date.parse(first.at),until:Date.now()+3000};
+  h.fresh=[...(h.fresh || []).filter(t=>!ids.has(t.id)),...fresh];
+}
+// The lines drawn in each open conversation, by source time in ms, and the lowest one that has been inside the visible
+// area: what the owner has seen when pressing Send. A line that came in below the edge is not seen.
+const shownLines=new Map(), seenTo=new Map();
+const repeatedLines=new Map();   // the owner's lines not drawn: a delivered reply shows the same words
+function markSeen() {
+  const key=ui?.detail?.dataset.conversation, history=key && ui.detail.querySelector('.tm-history');
+  if(!history)return;
+  const edge=Math.min(history.getBoundingClientRect().bottom,innerHeight), rows=history.querySelectorAll('.tm-line');
+  for(let i=rows.length-1;i>=0;i--){
+    const box=rows[i].getBoundingClientRect();
+    if(box.height && box.top+Math.min(box.height,20)<=edge){seenTo.set(key,Math.max(seenTo.get(key) || 0,Number(rows[i].dataset.at)));return;}
+  }
+}
+let markFrame=0;
+const markSoon=()=>{markFrame ||= requestAnimationFrame(()=>{markFrame=0;markSeen();});};
+let scrollToNew=null;   // {id, at, until}: the first line a refused reply had not seen; the refusal that follows keeps it in view
+function showNew(history) {
+  if (!scrollToNew || Date.now()>scrollToNew.until || !history) return;
+  const row=[...history.querySelectorAll('.tm-line')].find(n=>Number(n.dataset.at)===scrollToNew.at);
+  if (row) history.scrollTop+=row.getBoundingClientRect().top-history.getBoundingClientRect().top;
+}
+let seenSupported=false;
+const seenNow=m=>{
+  if(!seenSupported || !TEAMS_SRCS.includes(m?.src) || !shownLines.has(m.id))return undefined;
+  markSeen();
+  const key=conversationKey(m), to=ui?.detail?.dataset.conversation===key ? seenTo.get(key) ?? 0 : Infinity;
+  return shownLines.get(m.id).filter(ms=>ms>Date.parse(m.at) && (ms<=to || repeatedLines.get(m.id)?.has(ms))).slice(-200);
+};
 async function fetchHistory(m, before=null) {
   if (!historyAvailable) return;
   const h=historyState(m.id); if(h.loading) return;
@@ -688,8 +729,13 @@ async function sync() {
       if (p.by === AUTHOR && d) newComposer?.fact(d);
       if (p.by === AUTHOR && ["manage_asked", "manage_failed"].includes(d?.kind) && d.rid === promptState.rid) {
         promptState.rid = null;
-        promptState.status = d.kind === "manage_failed" ? d.error || "The instruction was refused."
-          : "Instruction sent for review.";
+        promptState.status = d.kind === "manage_failed" ? sentence(d.error || "The instruction was refused.")
+          : T("Принято, передано на разбор.","Instruction sent for review.");
+        // Refused after the field was emptied: the words come back, unless the owner is already writing the next ones.
+        if (d.kind === "manage_failed") {
+          const back=promptState.taken?.text;promptState.taken=null;
+          if (back && !promptState.text.trim()) { promptState.text=back;ui?.promptInput?.set({text:back}); }
+        }
       }
       if (p.by === AUTHOR && d?.kind === "msg") {
         const message=feedMessage(d,p.id);
@@ -813,7 +859,7 @@ async function sync() {
           const st=composing.get(m.id);if (st) { st.error="";st.started=false; }
         }
       }
-      else if (p.by === AUTHOR && d?.kind === "config") { signature = String(d.signature || "").trim(); inboxProtocol = d.inbox_protocol; replyReplay = d.reply_replay===1; archiveSupported=d.send_archive===1 && d.archive_selection===1; reactionTargetSupported = d.reaction_target===1; reactionUnsetSupported = d.reaction_unset===1; hoursForBound = d.hours_for_bound===1; sendHours = workingHours(d.hours); historyAvailable = d.v>=3 || inboxProtocol?.version===1; applyIgnored(d.ignored); }
+      else if (p.by === AUTHOR && d?.kind === "config") { signature = String(d.signature || "").trim(); inboxProtocol = d.inbox_protocol; replyReplay = d.reply_replay===1; seenSupported = d.reply_seen===1; archiveSupported=d.send_archive===1 && d.archive_selection===1; reactionTargetSupported = d.reaction_target===1; reactionUnsetSupported = d.reaction_unset===1; hoursForBound = d.hours_for_bound===1; sendHours = workingHours(d.hours); historyAvailable = d.v>=3 || inboxProtocol?.version===1; applyIgnored(d.ignored); }
       else if (p.by === AUTHOR && ["hours_set","hours_failed"].includes(d?.kind)) {
         const accept=()=>weekendSettings.accept(d);
         const result=typeof navigator!=="undefined" && navigator.locks ? await navigator.locks.request('hub.inbox.weekend:'+hubName(),accept) : accept();
@@ -821,9 +867,9 @@ async function sync() {
         if(result==='storage' && composing.get(d.id))composing.get(d.id).weekendError="Could not save the weekend confirmation. Keep this page open.";
       }
       else if (p.by === AUTHOR && ["thread","thread_failed"].includes(d?.kind)) historyFact(d,p.id);
-      else if (p.by === AUTHOR && d?.kind === "send_failed" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: d.unresolved ? "unresolved" : "fail", error: d.error || (d.unresolved ? "Delivery needs reconciliation" : "ошибка") });if(!d.unresolved){await settlePendingReply(msgs.get(d.id),d.rid);returnRefused(msgs.get(d.id),d.rid);} }
+      else if (p.by === AUTHOR && d?.kind === "send_failed" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: d.unresolved ? "unresolved" : "fail", reason: d.reason, error: d.error || (d.unresolved ? "Delivery needs reconciliation" : "ошибка") });if(!d.unresolved){await settlePendingReply(msgs.get(d.id),d.rid);returnRefused(msgs.get(d.id),d.rid);} }
       else if (p.by === AUTHOR && d?.kind === "send_blocked" && d.rid && editorStates.get(d.id)?.retry?.replaces===d.rid) continue;   // resendStale takes it
-      else if (p.by === AUTHOR && d?.kind === "send_blocked" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: "fail", error: d.error || "Reply retained" });await settlePendingReply(msgs.get(d.id),d.rid);returnRefused(msgs.get(d.id),d.rid); }
+      else if (p.by === AUTHOR && d?.kind === "send_blocked" && d.rid) { sends.set(d.rid, { ...(sends.get(d.rid) || {}), id: d.id, state: "fail", reason: d.reason, error: d.error || "Reply retained" });await settlePendingReply(msgs.get(d.id),d.rid);returnRefused(msgs.get(d.id),d.rid); }
       else if (p.by === AUTHOR && ["send_uncertain", "send_duplicate"].includes(d?.kind) && d.rid) {
         const guarded=guardedReply(msgs.get(d.id));
         const previous=sends.get(d.rid) || {};
@@ -1919,7 +1965,7 @@ function messageBody(m) {
 function line(m, source=m, named=false) {
   const row = el("div", "tm-line" + (done(m) ? " tm-done" : "") + (m.src === "email" ? " tm-mail" : ""));
   if(named)row.append(el("div","tm-message-sender",personName(m.from)));
-  row.dataset.message=m.id;
+  row.dataset.message=m.id;row.dataset.at=Date.parse(m.at) || 0;
   row.tabIndex=0;row.setAttribute('aria-haspopup','menu');
   const identity=JSON.stringify([draftKey(source),source.post,m.id,m.text,m._place,m.at,m.from,m.providerId]);
   const items=[];
@@ -2059,7 +2105,7 @@ function startCompose(m, text, why = "", focus = true) {
   const state = guardedReply(m) ? new InboxEditor(m, editorIdentity(), text) : null;
   if(state)for(const {q} of pendingRows(m))if(q.inbox) {
     const known=sends.get(q.rid)?.state;
-    state.enqueue({rid:q.rid,token:q.inbox,text:q.text,target:q.target,at:q.at,files:q.files,state:known==="wait" ? "queued" : known==="later" ? "scheduled" : "unresolved"});
+    state.enqueue({rid:q.rid,token:q.inbox,text:q.text,target:q.target,at:q.at,files:q.files,seen:q.seen,state:known==="wait" ? "queued" : known==="later" ? "scheduled" : "unresolved"});
   }
   if (state) editorStates.set(m.id, state);
   // Before the channel is read a field cannot show files: they are held aside until it is
@@ -2071,7 +2117,7 @@ function startCompose(m, text, why = "", focus = true) {
 }
 
 const heldFiles = st => st.held?.length ? st.held : null;
-const whileSending = (st, send) => async reply => { st.sending=true;try { return await send(reply); } finally { st.sending=false; } };
+const whileSending = (st, send) => async reply => { st.sending=true;try { const r=await send(reply);return r?.error ? {...r,error:sentence(r.error)} : r; } finally { st.sending=false; } };
 const fieldEmpty = (m, st) => !!st && !replyBody(st.text,m).trim() && !st.files?.length && !heldFiles(st) && !st.uploading;
 function fillReply(m, text, files, pendingRid) {
   const st = composing.get(m.id);
@@ -2331,7 +2377,7 @@ function sharedReply(m, st) {
       },
       send: whileSending(st, async ({ text, attachments }) => {
         text = withSignature(text,m);
-        const sendAt=st.nextSendAt;st.nextSendAt=null;
+        const sendAt=st.nextSendAt, seen=seenNow(m);st.nextSendAt=null;   // seen: at the press, not after the wait below
         let archiveIds;
         try {if(!sendAt && sendAction()==='archive')archiveIds=archiveSelection(m);}
         catch(e){return {error:e.message};}
@@ -2351,10 +2397,10 @@ function sharedReply(m, st) {
           if(!msgs.get(m.id) || pendingReplyKey(msgs.get(m.id))!==pendingReplyKey(m))throw Error("Reopen this editor using the current conversation.");
           if(archiveIds && !archiveSupported)throw Error("Send and Archive is unavailable. Refresh Inbox or choose Send now.");
           if(sendAt && Date.parse(sendAt)<=Date.now())throw Error("Choose a future time before scheduling this reply.");
-          q = st.state ? st.state.send(requestId(), text, {at:sendAt,target:m.target,files:attachments?.map(f=>f.path)}) : boundedRequest({ kind: "send", id: m.id, rid: requestId(), text, ...(m.target ? {target:m.target} : {}), ...(sendAt ? {at:sendAt} : {}), ...(attachments?.length ? {files:attachments.map(f=>f.path)} : {}) });
+          q = st.state ? st.state.send(requestId(), text, {at:sendAt,target:m.target,seen,files:attachments?.map(f=>f.path)}) : boundedRequest({ kind: "send", id: m.id, rid: requestId(), text, ...(m.target ? {target:m.target} : {}), ...(sendAt ? {at:sendAt} : {}), ...(attachments?.length ? {files:attachments.map(f=>f.path)} : {}) });
           if(archiveIds) {
             q={...q,archive:true,archive_ids:archiveIds};
-            if(JSON.stringify(q).length>1900)throw Error("This reply and archive selection are too large. Shorten the reply or choose Send now.");
+            if(tooLong(q))throw Error("This reply and archive selection are too large. Shorten the reply or choose Send now.");
             boundedRequest(q);
           }
           if (!(typed() ? saveDraft(m,st.text,null,st.files) : saveDraft(m,text,q.rid,attachments || [])))
@@ -2519,7 +2565,8 @@ function sharedReply(m, st) {
   st.takeover.hidden = !elsewhere;
   const refusal = st.error || state?.error || "";   // отказ «держит другой клиент» заменяет понятная строка с кнопкой
   st.feedback.textContent = elsewhere && (!refusal || /^Another client holds/.test(refusal))
-    ? T("Ответ открыт на другом устройстве", "This reply is open on another device", "Esta respuesta está abierta en otro dispositivo") : refusal;
+    ? T("Ответ открыт на другом устройстве", "This reply is open on another device", "Esta respuesta está abierta en otro dispositivo")
+    : [...sends.values()].some((x) => x.id===m.id && x.mine && x.state==="fail" && x.error===refusal) ? "" : sentence(refusal);
   st.feedback.hidden = !st.feedback.textContent;
   return st.root;
 }
@@ -2755,11 +2802,12 @@ function hasReplyToResume(m,rid) {
 const repeatedReply=(m,x)=>[...sends.values()].some(y=>y!==x && y.id===m.id && y.mine && y.state!=="fail" && y.ts>=x.ts && y.text===x.text &&
   JSON.stringify(filePaths(y.files))===JSON.stringify(filePaths(x.files)));
 
+// A reply sent from another client may name no target: its message and time already tie it to this conversation.
 function failedReply(m,rid) {
   const current=msgs.get(m.id),x=sends.get(rid);
   if(!current || pendingReplyKey(current)!==pendingReplyKey(m) || !samePost(current,m) ||
      !x || x.id!==m.id || x.state!=="fail" || !x.mine || typeof x.text!=="string" ||
-     (x.target || "")!==(current.target || "") || x.inbox?.version && x.inbox.version!==current.inbox?.version && !(x.sourceAt && x.sourceAt===current.at))
+     x.target && x.target!==(current.target || "") || x.inbox?.version && x.inbox.version!==current.inbox?.version && !(x.sourceAt && x.sourceAt===current.at))
     throw Error("The failed reply or conversation changed. Reopen it before retrying.");
   if(!canReply(current))throw Error("This conversation is no longer available for a reply.");
   const files=filePaths(x.files);
@@ -2771,7 +2819,7 @@ function failedReply(m,rid) {
 
 async function retryFailedReply(m,rid) {
   if(replyRecoveries.get(rid)?.busy)return;
-  const attempt={busy:true,error:""};replyRecoveries.set(rid,attempt);
+  const attempt={busy:true,error:""}, seen=seenNow(msgs.get(m.id));replyRecoveries.set(rid,attempt);
   const view=JSON.stringify([location.hash,tab,src,dmPerson]);
   let q,st,transport;
   try {
@@ -2798,7 +2846,7 @@ async function retryFailedReply(m,rid) {
       if(repeatedReply(live.current,live.x))throw Error("This reply is already on its way.");
     };
     validate();
-    q=st ? st.state.send(requestId(),x.text,{target:current.target})
+    q=st ? st.state.send(requestId(),x.text,{target:current.target,seen})
       : boundedRequest({kind:"send",id:current.id,rid:requestId(),text:x.text,...(current.target ? {target:current.target} : {}),...(files.length ? {files} : {})});
     await retainReply(current,q,{validate,retryOf:rid,onRetained:()=>{transport=postReply(current,q);}});
     // The field still showed the refused words: they are on their way again.
@@ -2829,8 +2877,8 @@ function editFailedReply(m, x) {
 }
 
 function replyStateText(x) {
-  return x.state === "ok" ? T("отправлено","sent") : x.state === "fail" ? `${T("не отправлено","not sent")}: ${x.error}`
-    : x.state === "unresolved" ? x.error || T("доставка не подтверждена","delivery is not confirmed")
+  return x.state === "ok" ? T("отправлено","sent") : x.state === "fail" ? `${T("не отправлено","not sent")}: ${refusal(x.error,x.reason)}`
+    : x.state === "unresolved" ? refusal(x.error,x.reason) || T("доставка не подтверждена","delivery is not confirmed")
     : x.state === "later" ? `${T("отправится","sends")} ${new Date(x.at).toLocaleString(T("ru","en-GB"), { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}`
     : queuedBehind(x) ? T("в очереди","queued","en cola")
     : replyLate(x) ? T("плагин не ответил — проверьте, что он запущен","the plugin did not answer — check that it is running") : T("отправляю…","sending…");
@@ -2865,14 +2913,14 @@ function sentBlock(m, rid, x) {
     const attempt=replyRecoveries.get(rid);
     const retry=button(attempt?.busy ? T("Повторяю прежний ответ…","Retrying original reply…") : T("Повторить прежний ответ","Retry original reply"),"quiet tm-retry-original",()=>retryOriginalReply(m,rid));
     retry.disabled=!!attempt?.busy;d.append(retry);
-    if(attempt?.error) { const problem=el("p","tm-retry-error",attempt.error);problem.setAttribute("role","status");d.append(problem); }
+    if(attempt?.error) { const problem=el("p","tm-retry-error",sentence(attempt.error));problem.setAttribute("role","status");d.append(problem); }
   }
   if ((x.state === "fail" || replyLate(x))) {
     const a = el("div", "tm-acts");
     if(chat && x.state==="fail" && x.mine && canReply(m) && typeof x.text==="string" && (x.text.trim() || x.files?.length)) {
       const attempt=replyRecoveries.get(rid),retry=button(attempt?.busy ? T("Повторяю…","Retrying…") : T("Повторить","Retry"),"quiet tm-retry-failed",()=>retryFailedReply(m,rid),T("Повторить: ","Retry: ")+personName(m.from));
       retry.disabled=!!attempt?.busy || repeatedReply(m,x);a.append(retry);
-      if(attempt?.error){const problem=el("p","tm-retry-error",attempt.error);problem.setAttribute("role","status");d.append(problem);}
+      if(attempt?.error){const problem=el("p","tm-retry-error",sentence(attempt.error));problem.setAttribute("role","status");d.append(problem);}
     }
     const editLabel=hasReplyToResume(m,rid) ? T("Продолжить черновик", "Resume draft") : T("Править ответ", "Edit reply");
     if(!composing.has(m.id) || x.state==="fail" && fieldEmpty(m,composing.get(m.id)))a.append(button(editLabel, "", () => editFailedReply(m, x), `${editLabel}: ${personName(m.from)}`));
@@ -3141,19 +3189,47 @@ function thread(ms, detail=true) {   // ms — по возрастанию вр�
     if (analysed.next) box.append(valueElement(el, "div", "tm-verdict-next", analysed.next));
     history.append(box);
   }
-  if (h?.revealed && h.items) {
-    const flat=t=>String(t || "").replace(/\s+/g," ").trim();
-    const current=ms.map(m=>flat(m.text)).join(" ");
-    const older=h.items.filter(t=>t.me || !flat(t.text) || !current.includes(flat(t.text).slice(0,80).replace(/…$/, "")));
-    for (const [index,t] of older.entries()) {
-      const source=TEAMS_SRCS.includes(last.src) && TEAMS_SRCS.includes(t.src) ? t.src : last.src;
-      appendMessage({...t,providerId:t.id,id:`history:${last.id}:${t.id || index}`,src:source,text:String(t.text || "")},last,true);
-    }
+  const teams=TEAMS_SRCS.includes(last.src), after=t=>Date.parse(t.at)>Date.parse(last.at);
+  const showHistory=(t,index)=>{
+    const source=teams && TEAMS_SRCS.includes(t.src) ? t.src : last.src;
+    appendMessage({...t,providerId:t.id,id:`history:${last.id}:${t.id || index}`,src:source,text:String(t.text || "")},last,true);
+  };
+  const words=t=>String(t || "").replace(/\s+/g," ").trim(), when=t=>Date.parse(t.at) || 0;
+  let shownHistory=h?.revealed && h.items || [];
+  if (teams) {
+    // every card of the conversation brings its lines: a refusal names the answered card, not the last one
+    const known=new Set(), states=ms.map(m=>histories.get(m.id)).filter(Boolean);
+    shownHistory=[...states.flatMap(x=>x.fresh || []),...shownHistory,...states.flatMap(x=>x.revealed && x.items || [])]
+      .filter(t=>!t.id || !known.has(t.id) && known.add(t.id)).sort((a,b)=>when(a)-when(b));
   }
+  // The card already shows this message. Short words count only as the whole text: "ok" is not a part of "book".
+  const current=ms.map(m=>words(m.text)).join(" ");
+  const carded=t=>{
+    const text=words(t.text), head=text.slice(0,80).replace(/…$/, "");
+    return !!text && !t.me && (teams && head.length<20 ? ms.some(m=>words(m.text)===text) : current.includes(head));
+  };
+  const older=shownHistory.filter(t=>!(teams && after(t)) && !carded(t)).map((t,i)=>[i,t]);
+  const olderBefore=at=>{while(older.length && !(when(older[0][1])>=at)){const [index,t]=older.shift();showHistory(t,index);}};
+  if (!teams) olderBefore(Infinity);
   if (ms.some((m) => suspicious(m.text).length)) box.classList.add("tm-card-sus");
   // Mail keeps a dated header for the current message, even after same-day history.
   if(last.src==="email")previous=null;
-  for (const m of ms) appendMessage(m);
+  for (const m of ms) { olderBefore(when(m)); appendMessage(m); }
+  olderBefore(Infinity);
+  // What came after the last card stands after it, between the owner's delivered replies; those are drawn from their own facts.
+  const replies=ms.flatMap(m=>[...sends].filter(([,x])=>x.id===m.id));
+  const delivered=replies.filter(([,x])=>x.state==="ok");
+  const own=t=>(t.source || !t.id) && !t.me && ms.some(m=>words(m.text)===words(t.text));   // the card's own message
+  // the delivered reply itself, with or without the hub's signature; longer words of the owner are another message
+  const sentWords=t=>t.me && delivered.some(([,x])=>words(x.text) && words(t.text).startsWith(words(x.text)) && /^\s*(🤖|$)/u.test(words(t.text).slice(words(x.text).length)));
+  const late=teams ? shownHistory.filter(after) : [], newer=late.filter(t=>!own(t) && !sentWords(t));
+  if (teams && (detail || ui?.detail?.dataset.conversation!==conversationKey(last))) {
+    const lines=[...new Set([...ms,...shownHistory].map(t=>Date.parse(t.at)).filter(Number.isFinite))].sort((a,b)=>a-b);
+    const repeated=new Set(late.filter(sentWords).map(t=>Date.parse(t.at)));
+    for (const m of ms) { shownLines.set(m.id,lines);repeatedLines.set(m.id,repeated); }
+  }
+  const newerBefore=ts=>{while(newer.length && Date.parse(newer[0].at)/1000<ts)showHistory(newer.shift(),"newer-"+newer.length);};
+  newerBefore(Math.min(Infinity,...delivered.map(([,x])=>x.deliveredTs ?? x.ts)));
 
   const notes = [];
   if (ms.some((m) => answered.has(m.id) && !sentOk(m.id) && !deliveredReactions.has(m.id))) notes.push(TEAMS_SRCS.includes(last.src) ? T("Ты ответил в Teams","You replied in Teams") : T("Прочитано или отвечено","Read or answered"));
@@ -3169,8 +3245,12 @@ function thread(ms, detail=true) {   // ms — по возрастанию вр�
     const latest = latestDraft(m), st = composing.get(m.id);
     if (latest && st) adoptOffer(m, st, latest);
     if (latest && draftStale(m)) history.append(staleMark());
-    for (const [rid, x] of sends) if (x.id === m.id) history.append(sentBlock(m, rid, x));
+    for (const [rid, x] of sends) if (x.id === m.id) {
+      newerBefore(x.state==="ok" ? x.deliveredTs ?? x.ts : Infinity);
+      history.append(sentBlock(m, rid, x));
+    }
   }
+  newerBefore(Infinity);
   // открытая переписка с черновиком хаба — поле ответа раскрыто с ним (без фокуса: клавиатуру телефона не поднимаем)
   if (detail && !ms.some((m) => composing.has(m.id))) {
     const drafted = [...open].reverse().find(draftToField);
@@ -3269,6 +3349,7 @@ function paint() {
   const instructionSel = instructionFocus?.tagName==='TEXTAREA' ? [instructionFocus.selectionStart,instructionFocus.selectionEnd] : null;
   const oldConversation=ui.detail.dataset.conversation, oldHistory=ui.detail.querySelector('.tm-history');
   const scroll=oldHistory?.scrollTop, follow=toBottom, scrollHeight=oldHistory?.scrollHeight, anchored=anchorHistory;
+  const atBottom=!!oldHistory && oldHistory.clientHeight>0 && scrollHeight-scroll-oldHistory.clientHeight<=2;
   anchorHistory=null;
   paintAll();
   paintUndo();
@@ -3288,7 +3369,8 @@ function paint() {
   if (!follow && oldConversation && oldConversation===ui.detail.dataset.conversation && scroll!==undefined) {
     const history=ui.detail.querySelector('.tm-history');
     // раннее встало над прочитанным — прокрутка растёт на прирост высоты: читаемое остаётся на месте
-    if(history)history.scrollTop=anchored && msgs.get(anchored) ? scroll+Math.max(0,history.scrollHeight-scrollHeight) : scroll;
+    if(history)history.scrollTop=anchored && msgs.get(anchored) ? scroll+Math.max(0,history.scrollHeight-scrollHeight) : atBottom ? history.scrollHeight : scroll;   // at the bottom a new message comes into view
+    showNew(history);
   }
   const want = focusId || typing;
   const ta = want && ui.root.querySelector(`textarea[data-compose="${CSS.escape(want)}"]`);
@@ -3365,7 +3447,7 @@ function updateConversation(next,back,key) {
     // Shared task-body renderers move their existing text nodes into the new row.
     // Refresh that text, retaining only the unchanged connected media subtree.
     syncChildren(old,[...row.children].map(child=>child.classList.contains('tm-media') && media && old.dataset.media===row.dataset.media ? media : child));
-    old.className=row.className;old.dataset.media=row.dataset.media;
+    old.className=row.className;old.dataset.media=row.dataset.media;old.dataset.at=row.dataset.at;
     return old;
   });
   syncChildren(oldHistory,nodes);
@@ -3505,6 +3587,7 @@ function paintAll() {
     updateConversation(thread(mine),back,dmPerson);
     foldLong(ui.detail);
     if (toBottom) { const h = ui.detail.querySelector('.tm-history'); h.scrollTop = h.scrollHeight; toBottom = false; }
+    markSoon();
   } else if (grouped) {
     ui.list.replaceChildren(...rows());
   } else {
@@ -3635,29 +3718,45 @@ function build(root) {
   const alerts = el("div", "tm-alerts");
   alerts.setAttribute("role", "status");
   controls.append(panelNode); head.append(bar, alerts);
-  let prompt = null, promptFeedback = null;
+  let prompt = null, promptFeedback = null, promptInput = null;
   if (hub.capabilities?.composerTransport === 1) {
     prompt = el("div", "tm-whole-prompt");
     promptFeedback = el("p", "tm-editor-feedback"); promptFeedback.setAttribute("role", "status");
     const input = textInput({ key: "whole-inbox", to: hubName(), hint: "", label: T("Спросить про Inbox", "Ask about your whole Inbox"), placeholder: T("Спросить про Inbox", "Ask about Inbox"),
-      attachments: false, maxLength: 1500, sentLabel: "Queued for Inbox review.",
-      onChange(text) { promptState.text = text; },
+      attachments: false, maxLength: 1500, sentLabel: T("Принято.", "Queued for Inbox review."),
+      onChange(text) {
+        promptState.text = text;
+        if (!promptState.rid && promptState.status) { promptState.status="";promptFeedback.textContent="";promptFeedback.hidden=true; }
+      },
       async send() {
-        if (inboxProtocol?.version !== 1) return { error: "The Inbox service needs an update before accepting this instruction." };
+        if (inboxProtocol?.version !== 1) return { error: sentence("The Inbox service needs an update before accepting this instruction.") };
+        const text = promptState.text;
+        // A second press of the same words is the same instruction.
+        if (promptState.taken?.text === text && (promptState.taken.busy || Date.now()-promptState.taken.at < 2000)) { promptState.text = ""; return {}; }
         // The same words whose first request got no answer keep its rid: the collector takes them once.
-        const again = promptState.unposted?.text === promptState.text && promptState.unposted.rid;
-        promptState.rid = again || requestId(); promptState.status = "Queued for Inbox review.";
+        const rid = promptState.unposted?.text === text && promptState.unposted.rid || requestId();
         let q;
-        try { q = boundedRequest({ kind: "manage", rid: promptState.rid, text: promptState.text }); }
-        catch (e) { promptState.rid = null; promptState.status = ""; return { error: e.message }; }
-        promptState.unposted = q;
+        try { q = boundedRequest({ kind: "manage", rid, text }); }
+        catch (e) { return { error: sentence(e.message) }; }
+        const taken = promptState.taken = { text, busy: true };
+        promptState.rid = rid; promptState.status = T("Отправляю…", "Sending…"); promptState.unposted = q;
+        paint();
         const r = await hub.postFeed(JSON.stringify(q)).catch(() => ({ error: true }));
-        if (r.error) { promptState.status = ""; return { error: "Could not reach the Inbox service. Your instruction is retained." }; }
-        promptState.unposted = null;
+        if (r.error) {
+          if (promptState.rid === rid) { promptState.rid = null; promptState.status = ""; }
+          promptState.taken = null;
+          if (!promptState.text.trim()) promptState.text = text;   // a second press had emptied the field
+          paint();
+          return { error: sentence("Could not reach the Inbox service. Your instruction is retained.") };
+        }
+        promptState.unposted = null; taken.busy = false; taken.at = Date.now();
+        if (promptState.rid === rid) promptState.status = T("Принято, передаю на разбор…", "Queued for Inbox review.");
+        if (promptState.text === text && promptState.taken === taken) promptState.text = "";   // what was typed meanwhile stays
         paint(); return {};
       },
       onSent() { input.set({text:promptState.text}); },
     });
+    promptInput = input;
     prompt.append(input.node, promptFeedback); head.append(prompt);
   }
   const listNode = el("div", "tm-list"), listPane = el("section", "tm-list-pane"), detail = el("section", "tm-detail");
@@ -3686,7 +3785,8 @@ function build(root) {
   wrap.append(listPane, detail, emptyDetail, undo);
   wrap.addEventListener("input", () => { if (undoStrip) paintUndo(); });   // a growing reply field keeps the strip above it
   root.replaceChildren(wrap);
-  ui = { undo, listPane, foot, options, search, searchToggle, root, resize, wrap, detail, emptyDetail, list: listNode, tabs, sort, srcs, bulk, alerts, pick, panel: panelNode, prompt, promptFeedback, clearSearch };
+  detail.addEventListener('scroll',markSoon,{capture:true,passive:true});
+  ui = { promptInput, undo, listPane, foot, options, search, searchToggle, root, resize, wrap, detail, emptyDetail, list: listNode, tabs, sort, srcs, bulk, alerts, pick, panel: panelNode, prompt, promptFeedback, clearSearch };
 }
 
 // пункт в боковой панели — значок как был (владелец 09.10: «в панели слева остался текущий», логотип Teams —

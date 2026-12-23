@@ -188,7 +188,7 @@ An omitted or false capability does not grant this closed-item exception.
 Before each follow-up claim the collector checks the actual source account and
 reads the latest ordered chat page. Its recorded sent ID must still be a message
 from that account with exactly the normalized sent body, no attachments/deletion,
-a valid timestamp and no newer incoming or outgoing facts. A subsequent confirmed
+a valid timestamp and no newer incoming or outgoing facts (except those in `seen`). A subsequent confirmed
 Send issues another fresh token. New source facts invalidate the old follow-up
 anchor; changed/missing source, unsupported adapters and unanchored legacy Sent
 records fail closed. There is no client-side legacy-token upgrade.
@@ -207,6 +207,43 @@ Changing intent under the same request ID is rejected. A duplicate receipt is a
 readback of the earlier commit, never acknowledgement of a different reply.
 This manual-send capability does not authorize a private revision against a closed
 original post; that path still requires its independently verified current source.
+
+### What the owner had on screen (`seen`)
+
+The other person may write again while the owner answers. An owner's `send` may
+carry `seen`: the source times of the lines of this conversation newer than the
+answered message and drawn on screen at the moment of the press, as whole
+milliseconds since 1970 (`at` of a `msg` post or of a `thread` item), at most 200
+(the newest ones); `[]` when there are none. 200 lines are under 3,000 characters and
+a post may have 20,000, so a client does not count `seen` in its own limit for the reply. It is a list, not one boundary: a line in the middle (words
+that made no card) may be missing on screen. The collector announces support with
+`reply_seen:1` in `config`; a client sends the field only then.
+
+On screen means drawn and at some moment inside the visible area: a line that came in
+below the edge is not listed until the owner has scrolled to it. Lines above the lowest
+seen one count. List only what is really drawn: a line the client hides and does
+not list refuses every press, so hide only a line whose exact words stand in another
+bubble, and list it.
+
+- The listed lines do not hold the reply back. System lines, deleted lines and the
+  owner's replies already confirmed by a receipt never do.
+- Any other line, the owner's own words written elsewhere included: nothing is sent.
+  The collector first posts `thread` with `newer:true` (the lines from the source on,
+  same item format, parts as usual), then `send_blocked` with
+  `reason:"newer_messages"`. The client adds the lines to the conversation in time
+  order without touching a history page it is loading (the whole conversation, also when
+  its last card is not the answered `id`), and brings the first new one
+  into view; the next press lists them and goes.
+- The one automatic resend after `Inbox changed` keeps the list of the press, and so
+  does a scheduled or held reply.
+- No field, an unreadable value and every automatic reply: the strict check, any
+  newer line refuses.
+- The source is looked for up to 200 lines up; further than that the reply is refused
+  with `source_changed`.
+
+A client without the field cannot answer once the other person has written again.
+A `send` without `target` is still tied to its message by `id`; a client
+must not read the missing address as a changed conversation.
 
 ### The owner's replies queue
 
@@ -237,7 +274,7 @@ one more attempt under the same request ID. No answer means no repeat.
 
 Before submission, the existing connected Graph reader verifies current user and
 the exact text-only chat source against the latest ordered message page; newer
-incoming or outgoing facts reject it. Source errors block before transport.
+incoming or outgoing facts reject it, except those the owner had on screen (`seen`). Source errors block before transport.
 The `send_blocked` event names the cause in `reason` (`newer_messages`,
 `source_unreadable`, `source_changed`, `unknown`) next to a distinct `error`
 phrase; nothing reached transport for any of them. This

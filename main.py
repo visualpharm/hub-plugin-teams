@@ -210,6 +210,10 @@ class Choice:
                                             for m in body["archive_ids"][:200] if isinstance(m, dict)]
                 if files:
                     q["files"] = files
+                if from_owner(d) and isinstance(body.get("replaces"), str) and body["replaces"]:
+                    q["replaces"] = body["replaces"][:200]   # the one automatic resend names the refused rid (replace_refusal)
+                if from_owner(d) and seen_lines(body) is not None:
+                    q["seen"] = body["seen"]   # the lines after the answered message on the owner's screen at the press
                 if isinstance(body.get("after"), str) and body["after"] and body["after"] != q["rid"]:
                     q["after"] = body["after"][:200]   # стоит за этой просьбой: уходит только после неё (queue_state)
                 for k in ("reply_to", "quote"):   # ответ на конкретное сообщение: его id и текст (для цитаты в источниках без reply)
@@ -852,7 +856,7 @@ def backfill_refs(st, reader, now, put=post):
     return len(keys)
 
 
-CONFIG_CAPS = 5   # поднимать при новом флаге протокола в config: после перезапуска пост уходит сразу, не через 6 часов
+CONFIG_CAPS = 6   # поднимать при новом флаге протокола в config: после перезапуска пост уходит сразу, не через 6 часов
 
 
 def config(st, put=post):
@@ -865,6 +869,7 @@ def config(st, put=post):
          # повтор rid ответа (Teams и вне) подтверждает итог только той же просьбе с тем же target, иначе отказ, без
          # новой отправки (796a2f1, 45e30b4); клиент без этого флага у сборщика держит ожидание и не повторяет
          'reply_replay':1,
+         'reply_seen':1,   # send.seen — times of the lines on screen after the answered message: only the others refuse the reply
          'hours_for_bound':1,   # hours_for с rid/contact/target: квитанция hours_set/hours_failed (hours_for_one)
          'reaction_target':1,
          'reaction_unset':1,   # unreact {id, rid, emoji[, msg, target]} — снять реакцию Teams; итог unreacted / unreact_failed
@@ -1481,7 +1486,7 @@ def send_replies(st, reader, queue, put=post, now=None):
             continue
         if q.get("at") and not due(q["at"], now):
             later[q["rid"]] = {k: q[k] for k in ("id", "text", "at", "files", "reply_to", "quote", "inbox", "automatic", "editor",
-                                                 "target", "after") if k in q}
+                                                 "target", "after", "seen") if k in q}
             put({"kind": "scheduled", "id": q["id"], "rid": q["rid"], "at": q["at"], **auto_text(q),
                  **({"target": q["target"]} if q.get("target") else {})})
             save(st)
@@ -1518,7 +1523,7 @@ def hold(st, q, why, put=post, now=None):
     at = hours.defer_to(send_rule(st, q), hours.local(now), why)
     at = iso(at.astimezone(timezone.utc))
     st.setdefault("later", {})[q["rid"]] = {**{k: q[k] for k in ("id", "text", "files", "reply_to", "quote", "inbox", "automatic", "editor",
-                                                                 "target", "after") if k in q},
+                                                                 "target", "after", "seen") if k in q},
                                             "at": at, "tries": tries, "gate": why}
     done = st.setdefault("sent_rids", [])
     if q["rid"] in done:
@@ -1933,7 +1938,7 @@ def send_one(st, reader, q, put=post, now=None):
     turn = "send" if q.get("react") else queue_state(st, q)
     if turn == "held":
         ahead = st["later"][q["after"]]
-        st["later"][q["rid"]] = {**{k: q[k] for k in ("id", "text", "files", "reply_to", "quote", "editor", "target", "after")
+        st["later"][q["rid"]] = {**{k: q[k] for k in ("id", "text", "files", "reply_to", "quote", "editor", "target", "after", "seen")
                                     if k in q}, "at": ahead["at"], "gate": ahead["gate"]}
         save(st)
         put({"kind": "scheduled", "id": q["id"], "rid": q["rid"], "at": ahead["at"], "held": ahead["gate"]})
@@ -2164,7 +2169,7 @@ def replace_refusal(st, q):
 def send_guarded(st, reader, q, put=post, now=None):
     """The one serialized manual/auto boundary; durable claim before transport."""
     rejected=st.setdefault('inbox_rejections',{})
-    fingerprint=inbox_delivery.digest({k:q[k] for k in ('id','inbox','text','editor','automatic','files','reply_to','quote','target') if k in q})
+    fingerprint=inbox_delivery.digest({k:q[k] for k in ('id','inbox','text','editor','automatic','files','reply_to','quote','target','seen') if k in q})
     if q['rid'] in rejected:
         if not replay_fresh(st, q):   # отказ из перечитанного журнала не повторяем
             return
@@ -2201,6 +2206,8 @@ def send_guarded(st, reader, q, put=post, now=None):
         print(f"teams: сверка источника {q.get('id')} {q.get('rid')}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         reason=getattr(e,'reason',None) if isinstance(e,SourceGuard) else 'unknown'
         event={'kind':'send_blocked','id':q['id'],'rid':q['rid'],'reason':reason,'error':GUARD_PHRASES[reason]}
+        if reason=='newer_messages' and seen_lines(q) is not None:   # what the owner has not seen comes first, then the refusal
+            show_newer(st,q,e.rows,put)
         if reason=='source_unreadable':   # the chat did not open: a fault of ours, not a change the owner should see
             send_failed(st,q,event,e,False,reject)
         else:
@@ -2267,9 +2274,10 @@ def media_attachments(message):
 class SourceGuard(ValueError):
     """Сверка источника перед отправкой не прошла; reason — код для send_blocked (GUARD_PHRASES).
     Отправка до deliver не доходила — «не ушло» верно для любого кода."""
-    def __init__(self, reason, detail):
+    def __init__(self, reason, detail, rows=()):
         super().__init__(detail)
         self.reason = reason
+        self.rows = rows   # newer_messages: the chat as it was just read, for show_newer
 
 
 # Код причины → фраза владельцу (поле error остаётся строкой для старых клиентов; reason — добавка).
@@ -2279,6 +2287,56 @@ GUARD_PHRASES = {
     'source_changed': 'The chat, its message or the account changed; reply not sent. Review it and send again',
     'unknown': 'Source check failed; reply not sent. Review the chat and send again',
 }
+
+
+def moment(value):
+    """A source time with its zone, or None."""
+    try:
+        at=datetime.fromisoformat(value.replace('Z','+00:00'))
+    except (AttributeError,ValueError):
+        return None
+    return at if at.tzinfo else None
+
+
+SEEN_LINES = 200   # lines in one send.seen; also how far up from the newest line the answered message is looked for
+
+
+def seen_lines(q):
+    """The lines the owner had on screen when they pressed Send, by source time in ms. Not one boundary: a line in the
+    middle may be missing on screen. Only the owner's own reply carries it; an automatic reply and a client without
+    the field (None) keep the strict check: any newer line refuses."""
+    value=q.get('seen')
+    ok=not q.get('automatic') and isinstance(value,list) and len(value)<=SEEN_LINES and \
+        all(type(i) is int for i in value)
+    return set(value) if ok else None
+
+
+def newer_line(st,row,message,seen):
+    """Whether a line of the chat after the source holds the reply back. With seen: only what a person wrote
+    and the owner has not seen; the replies this collector delivered itself are the owner's own words."""
+    if message.get('deletedDateTime'):
+        return False
+    if seen is None:
+        return True
+    if message.get('messageType')!='message':
+        return False
+    if message.get('id') in {(c.get('receipt') or {}).get('id') for c in inbox_delivery.store(st)['claims'].values()
+                             if c['thread']==row['thread']}-{None}:
+        return False
+    at=moment(message.get('createdDateTime'))
+    if at is None:
+        raise SourceGuard('source_unreadable','A chat line without a time')
+    return round(at.timestamp()*1000) not in seen
+
+
+def show_newer(st,q,rows,put):
+    """The lines after the source go to the open conversation, so the next press answers what is on screen. A line
+    without words (a picture, a card) is named: otherwise the reply would be refused by something invisible."""
+    since=moment(inbox_delivery.store(st)['items'][q['id']].get('source_at'))
+    late=[m for m in rows if (moment(m.get('createdDateTime')) or since)>=since]
+    items=collect.thread_rows(late,st['refs'][q['id']],st['me']['id'],wordless=True)
+    if items:
+        publish_thread(q['id'],items,lambda body:put({**body,'newer':True}),limit=len(items)+1)
 
 
 def preflight_guarded(st,reader,q):
@@ -2305,13 +2363,26 @@ def preflight_guarded(st,reader,q):
     # current thread. Keep that automatic route held rather than infer freshness.
     if not ref.get('chat') or not ref.get('msg') or not row.get('source_at') or row.get('source_media'):
         raise SourceGuard('unknown','Exact current text-only chat source required')
-    data=graph('list-chat-messages',{'chatId':ref['chat'],'top':20,'orderby':'createdDateTime desc'})
-    rows=data.get('value') if isinstance(data,dict) else None
-    if not isinstance(rows,list):
-        raise SourceGuard('source_unreadable','Current source verification is incomplete')
+    seen=seen_lines(q)
+    def latest(**args):
+        data=graph('list-chat-messages',{'chatId':ref['chat'],'orderby':'createdDateTime desc',**args})
+        rows=data.get('value') if isinstance(data,dict) else None
+        if not isinstance(rows,list):
+            raise SourceGuard('source_unreadable','Current source verification is incomplete')
+        return rows
+    rows=latest(top=20 if seen is None else 50)   # 50 is the most Graph returns at once
     followup=row.get('followup')
+    source_id=followup['id'] if followup else ref['msg']
+    page=rows
+    while seen is not None and len(page)==50 and len(rows)<SEEN_LINES and not any(m.get('id')==source_id for m in rows):
+        oldest=moment(page[-1].get('createdDateTime'))   # a long talk since: read on up to the source, without a gap
+        if oldest is None:
+            raise SourceGuard('source_unreadable','A chat line without a time')
+        known={m.get('id') for m in rows}
+        page=latest(top=50,filter=f"createdDateTime lt {iso(oldest+timedelta(seconds=1))}")
+        rows=rows+[m for m in page if m.get('id') not in known]
     if followup:
-        if q.get('automatic') or followup['thread_version'] != inbox_delivery.store(st)['threads'].get(row['thread']):
+        if q.get('automatic') or seen is None and followup['thread_version'] != inbox_delivery.store(st)['threads'].get(row['thread']):
             raise SourceGuard('source_changed','Follow-up source changed; review the current conversation')
         original=next((m for m in rows if m.get('id')==followup['id']),None)
         if (not original or original.get('deletedDateTime') or original.get('messageType')!='message'
@@ -2326,8 +2397,8 @@ def preflight_guarded(st,reader,q):
                 if other.get('id')==followup['id'] or other.get('deletedDateTime'):
                     continue
                 at=datetime.fromisoformat(other['createdDateTime'].replace('Z','+00:00'))
-                if at.tzinfo is None or at >= anchor_at:
-                    raise SourceGuard('newer_messages','Newer conversation facts require re-evaluation')
+                if (at.tzinfo is None or at >= anchor_at) and newer_line(st,row,other,seen):
+                    raise SourceGuard('newer_messages','Newer conversation facts require re-evaluation',rows)
         except SourceGuard:
             raise
         except (KeyError,TypeError,AttributeError,ValueError) as e:  # битая дата — тоже не прочитано
@@ -2346,8 +2417,8 @@ def preflight_guarded(st,reader,q):
     if edited and q.get('automatic'):
         raise SourceGuard('source_changed','Source facts changed; re-evaluate the current conversation')
     if any(m.get('id')!=ref['msg'] and (m.get('createdDateTime') or '') >= row['source_at']
-           and not m.get('deletedDateTime') for m in rows):
-        raise SourceGuard('newer_messages','Newer conversation facts require re-evaluation')
+           and newer_line(st,row,m,seen) for m in rows):
+        raise SourceGuard('newer_messages','Newer conversation facts require re-evaluation',rows)
     if edited:
         inbox_delivery.edited(st,q['id'],text)
 

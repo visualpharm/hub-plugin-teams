@@ -291,7 +291,7 @@ class InboxWebAcceptance(PageInChrome):
         old=self.failed_external_reply()
         for store in ('pending','draft'):
             self.page({'eval':"window.__save=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k.startsWith("+json.dumps('hub.inbox.'+store+'.')+") )throw Error('Synthetic storage refusal');return __save.call(this,k,v)};document.querySelector('.tm-retry-failed').click();true"})
-            self.assertTrue(self.page({'until':"document.querySelector('.tm-retry-error')?.textContent.includes('Could not save') && !document.querySelector('.tm-retry-failed').disabled"})[-1]['until'])
+            self.assertTrue(self.page({'until':"document.querySelector('.tm-retry-error')?.textContent.includes('раузер не сохранил ответ') && !document.querySelector('.tm-retry-failed').disabled"})[-1]['until'])
             self.assertEqual(self.non_history_actions(),[])
             self.assertEqual(self.page({'eval':"JSON.parse(Object.entries(localStorage).find(([k])=>k.startsWith('hub.inbox.draft.'))[1]).pendingRid"})[-1]['eval'],old['rid'])
             self.page({'eval':"Storage.prototype.setItem=__save;true"})
@@ -669,7 +669,7 @@ class InboxWebAcceptance(PageInChrome):
         self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps(again))
         self.feed({'kind':'send_blocked','id':again['id'],'rid':again['rid'],'error':STALE,'inbox':{**self.token,'edit_version':self.token['edit_version']+1}})
         got=self.page({'until':"!!document.querySelector('.tm-mine-fail')"},{'sleep':300},
-                      {'eval':"[document.querySelectorAll('.tm-mine-fail').length,document.body.innerText.includes('Inbox changed')]"})
+                      {'eval':"[document.querySelectorAll('.tm-mine-fail').length,document.body.innerText.includes('переписка изменилась, пока ответ уходил')]"})
         self.assertTrue(got[0]['until'],got);self.assertEqual(got[-1]['eval'],[1,True])
         self.assertEqual([e for e in self.non_history_actions() if e['type']=='ext.post'],[])
         self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Pressed guarded reply')
@@ -699,13 +699,13 @@ class InboxWebAcceptance(PageInChrome):
         self.assertEqual([e for e in self.non_history_actions() if e['type']=='ext.post'],[])
 
     def test_refusal_newer_messages_is_not_resent(self):
-        self.refusal_is_not_resent({'kind':'send_blocked','reason':'newer_messages','error':'New messages arrived. Review them before sending.'},'New messages arrived')
+        self.refusal_is_not_resent({'kind':'send_blocked','reason':'newer_messages','error':'New messages arrived. Review them before sending.'},'появились новые сообщения')
 
     def test_refusal_owner_editing_is_not_resent(self):
         self.refusal_is_not_resent({'kind':'send_blocked','error':'Owner is editing or directing this conversation; explicit release required'},'Owner is editing')
 
     def test_stale_refusal_without_a_fresh_token_is_not_resent(self):
-        self.refusal_is_not_resent({'kind':'send_blocked','error':'Inbox changed; refresh the current item before acting'},'Inbox changed')
+        self.refusal_is_not_resent({'kind':'send_blocked','error':'Inbox changed; refresh the current item before acting'},'переписка изменилась, пока ответ уходил')
 
     def test_unknown_delivery_is_never_resent(self):
         self.refusal_is_not_resent({'kind':'send_failed','unresolved':True,'error':'Unknown synthetic outcome'},'Unknown synthetic outcome')
@@ -3304,7 +3304,7 @@ class InboxWebAcceptance(PageInChrome):
         self.page({'eval':"document.querySelector('.tm-shared-compose form').requestSubmit();true"});q=self.queued('send')
         self.page({'eval':"window.__save=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k.startsWith('hub.inbox.draft.'))throw Error('quota');return __save.call(this,k,v)};true"})
         self.edit('Unsaved newer draft')
-        warning="document.querySelector('.tm-shared-compose').innerText.includes('This browser could not save the draft')"
+        warning="document.querySelector('.tm-shared-compose').innerText.includes('раузер не сохранил черновик')"
         self.feed({'kind':'sent','id':q['id'],'rid':q['rid']})
         self.assertTrue(self.page({'until':"!Object.keys(localStorage).some(k=>k.startsWith('hub.inbox.pending.'))"})[-1]['until'])
         self.assertTrue(self.page({'until':warning})[-1]['until'])
@@ -3731,7 +3731,7 @@ class InboxWebAcceptance(PageInChrome):
         self.seed_inbox(start_editing=False)
         self.page({'eval':"Storage.prototype.setItem=function(){throw new DOMException('Blocked','QuotaExceededError')};true"})
         self.edit('Keep this page text')
-        self.page({'wait':'This browser could not save the draft.'})
+        self.page({'wait':'Браузер не сохранил черновик.'})
         self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose .composer textarea').value"})[-1]['eval'],'Keep this page text')
 
     def check_reply_storage_admission(self, guarded, store="draft"):
@@ -3748,7 +3748,7 @@ class InboxWebAcceptance(PageInChrome):
         self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Keep this unsent reply')
         if not guarded:
             self.assertIn('durable-reply.txt',self.page({'eval':"document.querySelector('.tm-shared-compose .pchip').textContent"})[-1]['eval'])
-        self.assertTrue(self.page({'eval':"document.body.innerText.includes('Could not save this reply before sending')"})[-1]['eval'])
+        self.assertTrue(self.page({'eval':"document.body.innerText.includes('раузер не сохранил ответ')"})[-1]['eval'])
         self.page({'eval':"Storage.prototype.setItem=window.__draftSave;document.querySelector('.tm-shared-compose form').requestSubmit();true"}, {'sleep':400})
         q=self.queued('send');self.assertEqual(q['text'],'Keep this unsent reply')
         if not guarded:
@@ -3969,7 +3969,7 @@ class InboxWebAcceptance(PageInChrome):
         self.feed({'kind':'msg','id':'external-telegram','contact':'synthetic/telegram','src':'telegram','from':'Synthetic telegram','text':'Changed source target','reply':True,'target':'synthetic-target-b','at':datetime.now(timezone.utc).isoformat()})
         self.assertTrue(self.page({'until':"document.body.innerText.includes('Changed source target')"})[-1]['until'])
         self.page({'mclick':'.tm-send-options > summary'},{'mclick':'.tm-send-working'})
-        self.assertTrue(self.page({'until':"document.querySelector('.tm-shared-compose').innerText.includes('Reopen this editor')"})[-1]['until'])
+        self.assertTrue(self.page({'until':"document.querySelector('.tm-shared-compose').innerText.includes('ереписка обновилась')"})[-1]['until'])
         self.assertEqual(self.page({'eval':"document.querySelector('.tm-shared-compose textarea').value"})[-1]['eval'],'Retained draft')
         self.assertFalse([e for e in self.non_history_actions() if e['type']=='ext.post' and json.loads(e['data']['text']).get('kind')=='send'])
 
@@ -4527,7 +4527,7 @@ class InboxWebAcceptance(PageInChrome):
         q = self.queued("manage")
         self.assertEqual(q["text"], raw)
         self.feed({"kind": "manage_asked", "rid": q["rid"], "coverage": {"scope": "collector-known-open", "upstream_exhaustive": False}})
-        self.page({"wait": "Instruction sent for review."})
+        self.page({"wait": "Принято, передано на разбор."})
         self.assertFalse([e for e in self.spooled() if e["type"] == "message.received"])
 
     def test_long_history_keeps_the_reply_visible_and_same_target(self):
@@ -5160,6 +5160,7 @@ class InboxWebAcceptance(PageInChrome):
         if os.environ.get("HUB_INBOX_SCREENSHOTS"):
             out = Path(os.environ["HUB_INBOX_SCREENSHOTS"]); out.mkdir(parents=True, exist_ok=True)
             self.page({"shot": str(out / (name + ".png")), "width": 390, "height": 844})
+            self.page({"shot": str(out / (name + "-desktop.png")), "width": 1440, "height": 900}, {"viewport": {"width": 390, "height": 844}})
 
     def test_private_proposal_is_explicit_and_delivery_stays_truthful(self):
         self.seed_inbox()

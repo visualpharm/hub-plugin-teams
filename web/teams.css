@@ -273,7 +273,7 @@
 .tm-sent-chat .tm-photo:has(> .tm-native-icon)::after { content: ""; position: absolute; right: 6px; bottom: 6px; width: 24px; height: 24px; border-radius: 50%; background: rgb(0 0 0 / .6); pointer-events: none; }
 .tm-sent-chat .tm-media-file > .tm-native-icon { flex: none; width: 16px; height: 16px; margin-left: auto; align-self: flex-end; opacity: .8; }
 .tm-sent-chat > .tm-draft-by > .tm-native-icon { width: 16px; height: 16px; margin-left: 5px; vertical-align: text-bottom; }
-.tm-sent-chat.tm-mine-fail > .tm-draft-text { background: #b42318; }
+.tm-sent-chat.tm-mine-fail > .tm-draft-text { background: #b42318; color: #fff; }
 .tm-sent-chat.tm-mine-fail > .tm-draft-by { color: var(--foreground); }
 .tm-sent-chat.tm-mine-wait > .tm-draft-text { opacity: .9; }
 .tm-sent-chat > .tm-draft-by { margin: 0; text-align: right; }

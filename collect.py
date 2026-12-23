@@ -459,9 +459,24 @@ def history(mcp, ref, me, top=20, before_at=None, search=None):
         rows = [mcp.call("get-channel-message", args)] + mcp.call("list-channel-message-replies", {**args, "top": top}).get("value", [])
     else:
         return []
+    return thread_rows(rows, ref, me)[-top:]
+
+
+def wordless_text(m):
+    """What a line without words carries, by name: the owner sees that it is there."""
+    names = [a["name"] for a in m.get("attachments") or [] if isinstance(a.get("name"), str) and a["name"].strip()]
+    return "📎 " + ", ".join(names)[:200] if names else "📎"
+
+
+def thread_rows(rows, ref, me, wordless=False):
+    """Graph messages as the lines of the shown conversation, by time. wordless — also a line with no text (a picture,
+    a card) or from an app: it holds a reply back, so it must be visible."""
     out = []
     for m in rows:
         who, text = sender(m), plain((m.get("body") or {}).get("content"))
+        if wordless:
+            app = (m.get("from") or {}).get("application") or {}
+            who, text = who if who.get("id") else {"id": app.get("id") or "app", **app}, text or wordless_text(m)
         if m.get("messageType") != "message" or m.get("deletedDateTime") or not who.get("id") or not text:
             continue
         pills = reaction_pills(m, me)
@@ -470,7 +485,7 @@ def history(mcp, ref, me, top=20, before_at=None, search=None):
                     **({"reactions": pills} if pills else {}),
                     # сообщение самого пункта: его реакции — для пузыря пункта на странице
                     **({"source": True} if m.get("id") and str(m["id"]) == str(ref.get("msg") or "") else {})})
-    return sorted(out, key=lambda x: x["at"])[-top:]
+    return sorted(out, key=lambda x: x["at"])
 
 
 def latest_incoming(mcp, me, top=30):

@@ -9,7 +9,7 @@ import time
 
 FRESH = 2 * 3600   # an older "not delivered" verdict no longer sends: the conversation has moved on
 KEEP = 200
-KEYS = ('id', 'rid', 'text', 'files', 'reply_to', 'quote', 'inbox', 'editor', 'target', 'submitted')
+KEYS = ('id', 'rid', 'text', 'files', 'reply_to', 'quote', 'inbox', 'editor', 'target', 'seen', 'submitted')
 
 
 def store(st):

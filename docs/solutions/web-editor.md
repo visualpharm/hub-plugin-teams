@@ -371,3 +371,32 @@ pending record per conversation as a queue (`{q,ts,next}`), settle by request ID
 clear the field at the press and put refused words back only into an empty field.
 Post the queue one request at a time: a parallel post can overtake the one it
 follows, and the collector then does not know the request named in `after`.
+
+## A reply after the other person wrote again
+
+"Is there anything newer than the source?" is the wrong question for the owner's own
+press: once a second message arrives, no answer to the first one can ever go. Ask
+"is there anything the owner has not seen?" (`seen`, docs/inbox-management.md). List
+the drawn lines, not the newest one: words that made no card leave a hole in the middle.
+Take the list at the press, not after waiting for the editor. Lines are named by
+time, not by ID, to keep the request short, and are not counted in the page's own limit
+for the reply (1900 characters; the core takes 20,000). Refuse only together with the lines
+that caused it, otherwise the owner is told to read something the page does not show.
+
+Lines without words (a picture, a card) count for the check, so they must be drawn
+too, as "📎". History drawn as one block above the cards puts newer lines above the
+question they follow: place them by time.
+
+A conversation with several open cards draws the history of its last card, while a refusal
+names the answered one: merge the lines of every card, or the refusal says "shown" and
+nothing appears. Test this path with two cards; one card hides it. A short line ("ok") must
+not be dropped as a part of a longer text. In the DOM is not on screen: a card that comes
+in while the owner types stands below the edge, so keep the lowest line that was visible.
+
+`Reopen it before retrying` came from a missing address: the reply was sent from the
+native client, which names no `target`, and the page compared an empty address with
+the card's. Absent is not different. Tests that build echoes with every field miss it.
+
+A shared field empties itself at the press; putting `promptState.text` back in
+`onSent` without clearing it first showed the sent instruction as unsent and it was
+sent twice. Clear the stored text on acceptance and keep only what was typed since.
