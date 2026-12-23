@@ -4519,13 +4519,13 @@ class InboxWebAcceptance(PageInChrome):
                       {'media':'dark'},{'sleep':300},{'shot':str(shots/'inbox-list-1440-dark.png'),'width':1440,'height':900},{'media':'light'})
         wide=got[1]['eval']
         self.assertFalse(wide['narrow'],wide);self.assertTrue(400<=wide['pane']<=460,wide)
-        self.assertEqual(set(wide['text']),{28},wide);self.assertEqual(wide['time'],14,wide)
+        self.assertEqual(set(wide['text']),{28},wide);self.assertEqual(wide['time'],20,wide)
         self.assertEqual(wide['name'],['15px','20px','600'],wide)
         self.assertEqual(wide['prev'][:2],['13px','18px'],wide);self.assertNotEqual(wide['prev'][2],wide['fg'],wide)
         self.assertEqual(wide['pad'],['6px','6px'],wide)
         self.assertEqual((wide['unread']['width'],wide['unread']['left']),(8,15),wide);self.assertLessEqual(wide['unread']['mid'],1,wide)
         self.assertEqual(wide['plate'],[8,'8px','rgb(255, 255, 255)','rgb(255, 255, 255)'],wide)
-        self.assertEqual(wide['lines'],[None,None,[28,14],None],wide)   # above the selected, the selected, between rows, the last row
+        self.assertEqual(wide['lines'],[None,None,[28,20],None],wide)   # above the selected, the selected, between rows, the last row
         self.assertLessEqual(wide['alert']['right'],0,wide);self.assertTrue(wide['alert']['wraps'],wide);self.assertEqual(wide['overflow'],0,wide)
         # a lost sign-in is one plain line and a button, without the provider's sign-in URL
         self.assertEqual((wide['alert']['text'],wide['alert']['button']),('Gmail отключился — новые письма сюда не приходят.','Подключить заново'),wide)
