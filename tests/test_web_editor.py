@@ -1,4 +1,5 @@
 """Real web renderer + isolated journal. No collector/account/provider send."""
+import struct, zlib
 import json
 import os
 import re
@@ -2793,6 +2794,77 @@ class InboxWebAcceptance(PageInChrome):
                         got=self.page({'media':theme},{'touch':width<600},{'shot':str(out/f'outgoing-{source}-{theme}-{width}.png'),'width':width,'height':874},
                           {'eval':"({theme:getComputedStyle(document.documentElement).colorScheme,overflow:document.documentElement.scrollWidth-innerWidth})"})[-1]['eval']
                         self.assertEqual(got,{'theme':theme,'overflow':0})
+
+    def sent_files(self, source, rows):
+        """Owner replies with files as the feed keeps them: (rid, words, file names, outcome). Names starting with gone- have no file."""
+        folder=Path(self.state)/'attachments'/'synthetic';folder.mkdir(parents=True,exist_ok=True)
+        chunk=lambda k,d:struct.pack('>I',len(d))+k+d+struct.pack('>I',zlib.crc32(k+d))
+        png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',300,200,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+b'\x9c\xb8\xa4'*300)*200))+chunk(b'IEND',b'')
+        for rid,text,names,state in rows:
+            for name in names:
+                if not name.startswith('gone-'):(folder/name).write_bytes(png if name.endswith('.png') else b'Synthetic document')
+            self.ev('ext.post',None,plugin='teams',channel='web',owner=True,text=json.dumps({'kind':'send','id':'external-'+source,'rid':rid,'text':text,'files':[str(folder/n) for n in names]}))
+            if state!='wait':self.feed({'kind':state,'id':'external-'+source,'rid':rid,'at':'2030-01-01T12:00:00Z','error':'Synthetic refusal'})
+
+    def open_sent(self, source):
+        """The conversation from the Sent folder, on a page opened anew."""
+        self.page({'go':'about:blank'},{'until':"location.href==='about:blank'"},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox'},
+          {'until':"!!document.querySelector('[data-folder=sent]')"},{'eval':"document.querySelector('.tm-close-conversation')?.click();document.querySelector('[data-folder=sent]').click();true"},
+          {'until':f"[...document.querySelectorAll('.tm-person')].some(n=>n.textContent.includes('Synthetic {source}'))"},
+          {'eval':f"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes('Synthetic {source}')).click();true"},{'until':"!!document.querySelector('.tm-mine')"})
+
+    SENT_FILES="""[...document.querySelectorAll('.tm-mine')].map(n=>{const r=x=>x&&x.getBoundingClientRect(),i=n.querySelector('.tm-photo img'),k=n.querySelector('.tm-native-icon'),f=n.querySelector('.tm-media-file'),b=n.querySelector('.tm-draft-by');
+      const holder=k&&(k.closest('.tm-photo')||k.closest('.tm-media-file')||k.closest('.tm-draft-text')),h=r(holder),m=r(k);
+      return {bubble:n.querySelector('.tm-draft-text')?.textContent??null,photo:i?i.naturalWidth:0,file:f?f.querySelector('.tm-file-name').textContent:null,link:!!n.querySelector('.tm-sent-file'),
+       mark:k?[...k.classList].find(c=>c.startsWith('tm-icon-'))?.slice(8):null,on:holder?['tm-photo','tm-media-file','tm-draft-text'].find(c=>holder.classList.contains(c)):null,inside:!!h&&m.width===16&&m.left>=h.left&&m.right<=h.right&&m.top>=h.top&&m.bottom<=h.bottom,
+       under:!n.querySelector('.tm-media')||r(b).top>=r(n.querySelector('.tm-media')).bottom,by:b.textContent}})"""
+
+    def test_sent_photo_without_words_is_a_picture_with_its_mark_and_no_empty_bubble(self):
+        self.seed_inbox(start_editing=False)
+        for source in ('whatsapp','telegram','email'):
+            with self.subTest(source=source):
+                self.open_external_source(source);chat=source!='email'
+                self.sent_files(source,[(source+'-photo','',['photo-1.png'],'sent'),(source+'-wait',' ',['photo-2.png'],'wait'),(source+'-fail','',['photo-3.png'],'send_failed'),
+                                        (source+'-doc','',['review.pdf'],'sent'),(source+'-gone','',['gone-photo.png'],'sent'),(source+'-words','See the picture',['photo-1.png'],'sent')])
+                self.open_sent(source)
+                self.assertTrue(self.page({'until':"document.querySelectorAll('.tm-mine').length===6 && [...document.querySelectorAll('.tm-mine .tm-photo img')].filter(i=>i.complete&&i.naturalWidth).length===4 && document.querySelectorAll('.tm-mine .tm-media-file').length===2"})[-1]['until'],
+                                self.page({'eval':self.SENT_FILES})[-1]['eval'])
+                for width,theme in ((390,'light'),(390,'dark'),(1440,'light'),(1440,'dark')):
+                    photo,wait,fail,doc,gone,words=self.page({'viewport':{'width':width,'height':874}},{'media':theme},{'sleep':100},{'eval':self.SENT_FILES})[-1]['eval']
+                    for row,mark in ((photo,'double-tick'),(wait,'clock'),(fail,'warning')):
+                        self.assertIsNone(row['bubble'],row);self.assertEqual(row['photo'],300,row);self.assertFalse(row['link'],row)
+                        if chat:self.assertEqual((row['mark'],row['on'],row['inside']),(mark,'tm-photo',True),row);self.assertTrue(row['under'],row)
+                    for row,name in ((doc,'review.pdf'),(gone,'gone-photo.png')):
+                        self.assertIsNone(row['bubble'],row);self.assertEqual((row['file'],row['photo'],row['link']),(name,0,False),row)
+                        if chat:self.assertEqual((row['mark'],row['on'],row['inside']),('double-tick','tm-media-file',True),row);self.assertTrue(row['under'],row)
+                    self.assertEqual((words['bubble'],words['photo']),('See the picture',300),words)
+                    if chat:self.assertEqual((words['mark'],words['on']),('double-tick','tm-draft-text'),words);self.assertTrue(words['under'],words)
+                    self.assertEqual(self.page({'eval':'document.documentElement.scrollWidth-innerWidth'})[-1]['eval'],0)
+                    if os.environ.get('HUB_INBOX_SCREENSHOTS'):
+                        out=Path(os.environ['HUB_INBOX_SCREENSHOTS']);out.mkdir(parents=True,exist_ok=True)
+                        for i,at in enumerate((0,99999)):
+                            self.page({'eval':f"document.querySelector('.tm-history').scrollTop={at};true"},{'shot':str(out/f'sent-files-{source}-{theme}-{width}-{i}.png'),'width':width,'height':874})
+        self.assertEqual(self.non_history_actions(),[])
+
+    def test_sent_photo_opens_in_the_viewer_and_stays_in_view_when_it_loads(self):
+        self.seed_inbox(start_editing=False);self.open_external_source('whatsapp')
+        self.sent_files('whatsapp',[(f'fill-{i}','Line of the conversation\n'*6,[],'sent') for i in range(6)]+[('last','',['photo-1.png'],'sent')])
+        self.page({'viewport':{'width':390,'height':874}});self.open_sent('whatsapp')
+        self.assertTrue(self.page({'until':"document.querySelector('.tm-mine .tm-photo img')?.naturalWidth===300"})[-1]['until'])
+        got=self.page({'sleep':300},{'eval':"(()=>{const h=document.querySelector('.tm-history');return {left:h.scrollHeight-h.scrollTop-h.clientHeight,scrolls:h.scrollHeight>h.clientHeight}})()"})[-1]['eval']
+        self.assertTrue(got['scrolls'],got);self.assertLess(got['left'],4,got)
+        self.page({'mclick':'.tm-mine .tm-photo'})
+        self.assertTrue(self.page({'until':"!!document.querySelector('.lightbox:not([hidden])')"})[-1]['until'])
+        self.assertFalse(self.page({'eval':"!!document.querySelector('.lightbox textarea')"})[-1]['eval'])
+
+    def test_received_message_of_blank_text_draws_no_bubble(self):
+        self.seed_inbox(start_editing=False)
+        for source in ('dm','whatsapp','telegram','email'):
+            self.feed({'kind':'msg','id':'blank-'+source,'contact':'synthetic/blank-'+source,'src':source,'from':'Blank '+source,'text':' \n','reply':True,'at':datetime.now(timezone.utc).isoformat(),
+                       'media':[{'kind':'file','url':'/api/file?path=review.pdf','name':'Review.pdf'}]})
+            self.page({'eval':"document.querySelector('.tm-close-conversation')?.click();true"},{'until':f"[...document.querySelectorAll('.tm-person')].some(n=>n.textContent.includes('Blank {source}'))"},
+              {'eval':f"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes('Blank {source}')).click();true"},{'until':"!!document.querySelector('.tm-history .tm-media-file')"})
+            self.assertEqual(self.page({'eval':"[...document.querySelectorAll('.tm-history .tm-line > .tm-text')].filter(n=>!n.textContent.trim()).length"})[-1]['eval'],0,source)
 
     def test_scheduled_cancel_waits_for_exact_receipt_and_keeps_newer_draft(self):
         self.seed_inbox(start_editing=False);self.open_external_source('telegram');self.edit('Original scheduled reply')

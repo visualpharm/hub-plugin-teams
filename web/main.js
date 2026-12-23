@@ -1583,6 +1583,40 @@ function linkPreview(m) {
   return card;
 }
 
+function mediaFile(item, url, label) {
+  const file = el("a", "tm-media-file"); file.href = url; file.target = "_blank"; file.rel = "noopener noreferrer";
+  const icon=el("span","tm-file-icon");icon.setAttribute("aria-hidden","true");
+  const info=el("span","tm-file-info");info.append(el("span","tm-file-name",label));
+  const size=fileSize(item.size);if(size)info.append(el("span","tm-file-size",size));
+  file.append(icon,info);return file;
+}
+// A sent reply keeps only the paths of its files, so the kind comes from the name.
+const sentMedia = files => (Array.isArray(files) ? files : []).map(f=>typeof f==="string" ? {path:f} : f).filter(f=>f && typeof f==="object" && mediaURL(f.url || f.path))
+  .map(f=>({...f,name:f.name || String(f.path || f.url).split(/[\\/]/).pop(),...(/\.(png|jpe?g|gif|webp|avif|bmp|heic|heif)$/i.test(f.name || f.path || f.url) ? {kind:"image"} : {})}));
+const brokenPhotos=new Set();   // a picture that did not open stays a file row after a repaint
+function sentMediaBody(files, mark) {
+  const media=sentMedia(files).map(f=>brokenPhotos.has(mediaURL(f.url || f.path)) ? {...f,kind:"file"} : f);
+  if(!media.length)return null;
+  const box=mediaBody({media});
+  [...box.children].forEach((node,i)=>{
+    const image=node.matches(".tm-photo") && node.querySelector("img");if(!image)return;
+    const url=mediaURL(media[i].url || media[i].path);
+    image.loading="eager";   // the newest message is on screen: its height must be known at once
+    const before=44;         // .tm-photo min-height, the room it takes until the picture is here
+    image.addEventListener("load",()=>{
+      const history=box.closest(".tm-history");
+      if(history && history.scrollHeight-history.scrollTop-history.clientHeight<=Math.max(0,node.offsetHeight-before)+8)history.scrollTop=history.scrollHeight;
+    },{once:true});
+    image.addEventListener("error",()=>{
+      brokenPhotos.add(url);
+      const file=mediaFile(media[i],url,media[i].name),icon=node.querySelector(".tm-native-icon");
+      if(icon)file.append(icon);node.replaceWith(file);
+    },{once:true});
+  });
+  if(mark)box.lastElementChild.append(mark);
+  return box;
+}
+
 function mediaBody(m) {
   const box = el("div", "tm-media");
   for (const item of mediaList(m)) {
@@ -1610,12 +1644,7 @@ function mediaBody(m) {
       box.append(player);
       if (item.text || item.transcript) box.append(el("p", "tm-transcript", item.text || item.transcript));
     } else {
-      const file = el("a", "tm-media-file"); file.href = url; file.target = "_blank"; file.rel = "noopener noreferrer";
-      const icon=el("span","tm-file-icon");icon.setAttribute("aria-hidden","true");
-      const info=el("span","tm-file-info");info.append(el("span","tm-file-name",label));
-      const size=fileSize(item.size);if(size)info.append(el("span","tm-file-size",size));
-      file.append(icon,info);
-      box.append(file);
+      box.append(mediaFile(item,url,label));
     }
   }
   return box;
@@ -1924,7 +1953,7 @@ function line(m, source=m, named=false) {
     text.title = T("Нажмите, чтобы развернуть","Click to expand");
   }
   if(typeof m.fwd==="string" && m.fwd)row.append(el("span","tm-forwarded",`${T("Переслано от","Forwarded from")} ${m.fwd}`));
-  if (messageText(m) || text.querySelector('.tm-quote')) row.append(text);
+  if (messageText(m).trim() || text.querySelector('.tm-quote')) row.append(text);
   if (mediaList(m).length) row.append(mediaBody(m));
   const preview=linkPreview(m);if(preview)row.append(preview);
   // the reaction's status under the bubble it went to: the item's own message, or the one picked in the conversation
@@ -2810,15 +2839,16 @@ function sentBlock(m, rid, x) {
     : x.mine ? T("Ты · ","You · ") : T("Хаб · ","Hub · "));
   by.append(stamp(sent ? x.deliveredTs ?? x.ts : x.ts));
   if (!sent) by.append(` · ${replyStateText(x)}`);
-  const body=replyText(el,x.text || "");
+  // No words — no bubble: the mark sits on the picture or the file instead.
+  const body=String(x.text || "").trim() ? replyText(el,x.text) : null;
+  let mark=null;
   if (chat) {
     const icon=nativeIcon(x.state==="ok" ? "double-tick" : x.state==="fail" ? "warning" : "clock");icon.setAttribute("aria-hidden","true");
-    body.append(icon);d.append(body,by);
-  } else d.append(by,body);
-  for (const f of x.files || []) {
-    const path=typeof f==="string" ? f : f?.path, url=path && mediaURL(path);
-    if (url) { const a=el("a","tm-sent-file",path.split("/").pop());a.href=url;a.target="_blank";a.rel="noopener";d.append(a); }
+    if(body)body.append(icon);else mark=icon;
   }
+  const media=sentMediaBody(x.files,mark);
+  if(mark && !media)by.append(mark);
+  d.append(...(chat ? [body,media,by] : [by,body,media]).filter(Boolean));
   if (x.state==="later") {
     const cancel=button(x.canceling ? T("Отменяется…","Canceling…") : T("Снять отправку","Unschedule"),"quiet tm-unschedule",()=>unschedule(m,rid));
     cancel.disabled=!!x.canceling;d.append(cancel);
