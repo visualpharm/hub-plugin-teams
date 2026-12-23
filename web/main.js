@@ -515,6 +515,7 @@ const dirs = new Map();      // sig → {of, parts: Map(part → items), default
 let directory = null;        // последний целый: {items: [[ключ, команда, канал]], default: [ключ]}
 let watch = null;            // выбор владельца (ключи каналов); null — ещё не выбирал, читаются каналы по умолчанию
 let picking = null;          // открыта панель «Каналы»: Set отмеченных до «Сохранить»
+let filling = false;        // the list is being read anew: until the whole feed is applied it is only a part of it and is not drawn
 let since = 0, loading = false, loaded = false, failed = "";
 // I-46: последний список — в браузере; без связи (или пока сборщик не ответил) показываем его, со статусом
 let offline = null;          // {at} — с какого времени список, когда хаб не ответил
@@ -655,6 +656,7 @@ async function sync() {
   try {
     const posts = await hub.feed(since);
     const replaced = [];   // [новое, закрытое] — нетронутое поле ответа закрытого переходит к новому сообщению переписки
+    const first = filling = cachedView || !loaded;
     if (cachedView) { msgs.clear(); cachedView = false; }   // кэш заменяет первая удачная загрузка целиком
     const wasOffline = !!offline; offline = null; watchConnection();
     for (const p of posts) {
@@ -847,7 +849,7 @@ async function sync() {
     // Not awaited: the hold it may need is acknowledged by a later sync.
     for (const id of [...staleRetries]) { staleRetries.delete(id); resendStale(id); }
     if (posts.length || wasOffline) saveCache();
-    return posts.length > 0 || wasOffline;
+    return posts.length > 0 || wasOffline || first;
   } catch {
     if (!loaded) restoreCache();
     offline = { at: cacheAt || (loaded ? Date.now() : 0) };
@@ -856,7 +858,7 @@ async function sync() {
     watchConnection();
     return true;
   } finally {
-    loading = false;
+    loading = filling = false;
   }
 }
 
@@ -2064,11 +2066,15 @@ function startCompose(m, text, why = "", focus = true) {
     state.enqueue({rid:q.rid,token:q.inbox,text:q.text,target:q.target,at:q.at,files:q.files,state:known==="wait" ? "queued" : known==="later" ? "scheduled" : "unresolved"});
   }
   if (state) editorStates.set(m.id, state);
-  const st = { text, why, state, suggested, offerTs, files: acceptsFiles(m) && !away ? saved?.files || [] : [] };
+  // Before the channel is read a field cannot show files: they are held aside, typing never drops them from the draft.
+  const files = !away && saved?.files || [];
+  const st = { text, why, state, suggested, offerTs, files: acceptsFiles(m) ? files : [], held: historyAvailable ? [] : files };
   composing.set(m.id, st);
   if (focus) focusId = m.id;
 }
 
+const heldFiles = st => !historyAvailable && st.held?.length ? st.held : null;
+const whileSending = (st, send) => async reply => { st.sending=true;try { return await send(reply); } finally { st.sending=false; } };
 const fieldEmpty = (m, st) => !!st && !replyBody(st.text,m).trim() && !st.files?.length && !st.uploading;
 function fillReply(m, text, files, pendingRid) {
   const st = composing.get(m.id);
@@ -2212,7 +2218,7 @@ function sharedReply(m, st) {
     const optionsBody=st.options=el("div","tm-draft-options");
     const discard=st.discard=button("","quiet tm-discard",()=>{
       if(st.state?.control)return;
-      st.text="";st.files=[];st.suggested=false;st.why="";st.error="";saveDraft(m,"",null,[]);
+      st.text="";st.files=[];st.held=[];st.suggested=false;st.why="";st.error="";saveDraft(m,"",null,[]);
       if(st.state){st.state.edit("");st.state.proposal=null;}
       st.box.set({text:"",files:[]});paint();
     },T("Удалить черновик","Discard draft"));
@@ -2319,14 +2325,14 @@ function sharedReply(m, st) {
       label: T("Ответ: ","Reply to ") + (personName(m.from) || T("собеседнику","recipient")), placeholder: T("Ответ", "Reply"), attachments: acceptsFiles(m), maxLength: 1500,
       leading: ()=>leading, trailing: trailing ? ()=>sendMenu : undefined,
       sentLabel: "Reply retained.",
-      onChange(text) { text = withSignature(text,m); st.suggested=false; st.text = text; st.discard.hidden=!(replyBody(text,m).trim() || st.files?.length || st.uploading); if (!saveDraft(m,text,null,st.files)) st.error="This browser could not save the draft. Keep this page open."; st.state?.edit(text); beginEditing(m, st); },
+      onChange(text) { text = withSignature(text,m); st.suggested=false; st.text = text; st.discard.hidden=!(replyBody(text,m).trim() || st.files?.length || st.uploading); if (!saveDraft(m,text,null,heldFiles(st) || st.files)) st.error="This browser could not save the draft. Keep this page open."; st.state?.edit(text); beginEditing(m, st); },
       onFilesChange({files,text,uploading}) {
         text = withSignature(text,m);
         st.files=files;st.uploading=uploading;st.text=text;st.suggested=false;
         st.discard.hidden=!(text.trim() || files.length || uploading);
         if (!saveDraft(m,text,null,files)) st.error="This browser could not save the draft. Keep this page open.";
       },
-      async send({ text, attachments }) {
+      send: whileSending(st, async ({ text, attachments }) => {
         text = withSignature(text,m);
         const sendAt=st.nextSendAt;st.nextSendAt=null;
         let archiveIds;
@@ -2334,6 +2340,7 @@ function sharedReply(m, st) {
         catch(e){return {error:e.message};}
         if(sendAt && (!Number.isFinite(Date.parse(sendAt)) || Date.parse(sendAt)<=Date.now()))return {error:"Choose a future time before scheduling this reply."};
         if (attachments?.length && !acceptsFiles(msgs.get(m.id))) return { error: "This destination accepts text only." };
+        if (heldFiles(st)) return { error: "The attached files are still loading. Try again in a moment." };
         if (attachments?.length>10) return { error: "Attach up to 10 files per reply." };
         // One press: the reply leaves the field and shows in the conversation; what is typed from here on is the next one.
         const typed=()=>!fieldEmpty(m,st);
@@ -2376,7 +2383,7 @@ function sharedReply(m, st) {
         let accepted=false;try {accepted=await postReply(m,q);}catch { /* The original request may already have arrived. */ }
         if (!accepted) unposted(q.rid);
         paint(); return {};
-      },
+      }),
       onSent() { /* the core emptied the field at the press; what is in it now is the next reply */ },
     });
     // The shared core's leading slot uses .bar; the original fork uses
@@ -2612,11 +2619,12 @@ function replacedBy(oldId, m) {
 // придёт туда же — adoptOffer); набранное остаётся у прежнего: оно не done, пока есть черновик владельца
 // Поле ответа собирается один раз, а вложения и защищённый редактор зависят от config сборщика. Открытое из кэша списка,
 // пока канал ещё читается, поле собралось без них и так и оставалось (кнопки вложения нет до повторного открытия) —
-// после чтения пересобрать его с тем же текстом и курсором. Поле с редактором, файлами или отправкой в пути не трогаем.
+// после чтения пересобрать его с тем же текстом и курсором. Поле с редактором, файлами или само отправляющее не трогаем; прошлый
+// ответ, который ещё уходит, живёт в своём пузыре и полю не мешает.
 const composeShape = m => JSON.stringify([acceptsFiles(m), guardedReply(m)]);
 function reshapeCompose(m) {
   const st = m && composing.get(m.id);
-  if (!st?.shape || st.shape === composeShape(m) || st.state || st.files?.length || st.uploading || st.closing || deliveryPending(m)) return;
+  if (!st?.shape || st.shape === composeShape(m) || st.state || st.files?.length || st.uploading || st.closing || st.sending) return;
   const focused = !!st.root?.contains(document.activeElement);
   composing.delete(m.id);
   openCompose(m, st.suggested ? undefined : st.text, st.why, focused);
@@ -3249,7 +3257,7 @@ function seg(items, value, set, label) {
 }
 
 function paint() {
-  if (!ui) return;
+  if (!ui || filling) return;   // a conversation opened from the kept list would close: its messages may not be back yet
   queueMicrotask(syncBadge);   // прочитал или отметил непрочитанным — число в меню меняется сразу, не со следующим снимком
   const sendFocus=ui.root.contains(document.activeElement) && document.activeElement.closest('.tm-send-options') ? document.activeElement : null;
   const optionStates = [...ui.root.querySelectorAll('.tm-conversation-options')].filter(menu=>menu.checkVisibility()).map(menu=>({key:menu.dataset.optionKey,open:menu.open,
