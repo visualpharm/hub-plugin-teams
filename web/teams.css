@@ -424,7 +424,7 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 .tm-icon-trash { --tm-icon: url("icons/trash.svg"); }
 .tm-narrow .tm-close-conversation { border-radius: 50%; background: var(--card); box-shadow: var(--shadow-lift); }
 .tm-detail .tm-head > .tm-link { color: var(--primary); border-radius: 22px; background: var(--muted); }
-.tm-conversation-source { text-align: center; color: var(--muted-foreground); }
+.tm-conversation-source { text-align: start; font-size: var(--tm-second); color: var(--muted-foreground); }   /* seen only in a Channels or Mentions card: under the name */
 .tm-header-source { display: none; }
 /* Mac-style source beside the name; phone keeps source above its message history. */
 .tm-container:not(.tm-narrow) .tm-detail > .tm-thread > .tm-head { gap: 8px; }
@@ -909,4 +909,4 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 .tm-container.tm-narrow { --tm-second: 15px; }
 .tm-detail .tm-head .tm-from { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--foreground); }
 .tm-narrow .tm-detail .tm-head .tm-from { font-size: 17px; }
-.tm-head :is(.ago, .tm-age, .tm-header-source), .tm-where, .tm-draft-by, .tm-note, .tm-hint, .tm-detail .tm-divider, .tm .tm-history-top { font-size: var(--tm-second); }
+.tm-head :is(.ago, .tm-age, .tm-header-source), .tm-where, .tm-draft-by, .tm-note, .tm-hint, .tm .tm-divider, .tm .tm-history-top { font-size: var(--tm-second); }

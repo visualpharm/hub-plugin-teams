@@ -1410,6 +1410,30 @@ class InboxWebAcceptance(PageInChrome):
                         self.page({'shot':str(out/f'{look}-{theme}-{width}.png'),'width':width,'height':900})
                         if phone: self.page({'eval':"document.querySelector('.tm-close-conversation').click();true"},{'shot':str(out/f'{look}-{theme}-{width}-list.png'),'width':width,'height':900})
 
+    def test_channel_of_a_card_stands_under_the_name_smaller_and_gray(self):
+        self.seed_inbox(start_editing=False, open_editor=False)
+        self.feed({'kind':'msg','id':'card-channel','contact':'synthetic/channel','src':'channel','from':'Sample author','where':'Sample team','text':'Sample letter','reply':True,'at':datetime.now(timezone.utc).isoformat()})
+        js = """(()=>{const px=n=>parseFloat(getComputedStyle(n).fontSize),left=n=>{const r=document.createRange();r.selectNodeContents(n);return r.getBoundingClientRect().left};
+          const name=document.querySelector('.tm-flat .tm-head .tm-from'),source=document.querySelector('.tm-flat .tm-conversation-source'),day=document.querySelector('.tm-flat .tm-divider');
+          return {name:px(name),source:px(source),day:day&&px(day),shift:left(source)-left(name),gray:getComputedStyle(source).color!==getComputedStyle(name).color,label:source.textContent}})()"""
+        for look in ('classic', 'clean'):
+            init = "localStorage.setItem('hub.theme'," + json.dumps(json.dumps({"id": "core:" + look})) + ")"
+            for width in (390, 1440):
+                with self.subTest(look=look, width=width):
+                    got = self.page({'viewport':{'width':width,'height':900}},{'go':'about:blank'},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox','init':init},
+                        {'until':f"document.documentElement.classList.contains('th-clean')==={json.dumps(look=='clean')} && document.querySelectorAll('.tm-person').length===2",'ms':15000},
+                        {'eval':"document.querySelector('.tm-options summary').click();true"},{'until':"[...document.querySelectorAll('.tm-srcs button')].some(n=>n.textContent.includes('Каналы'))"},
+                        {'eval':"[...document.querySelectorAll('.tm-srcs button')].find(n=>n.textContent.includes('Каналы')).click();document.querySelector('.tm-options').open=false;true"},
+                        {'until':"!!document.querySelector('.tm-flat .tm-conversation-source')"},{'eval':js})
+                    self.assertTrue(got[-2]['until'],got)
+                    card = got[-1]['eval']
+                    self.assertEqual(card['source'],15 if width==390 else 13,card)
+                    self.assertLess(card['source'],card['name'],card)
+                    self.assertEqual(card['day'],card['source'],card)
+                    self.assertLessEqual(abs(card['shift']),1,card)
+                    self.assertTrue(card['gray'],card)
+                    self.assertEqual(card['label'],'Teams, Sample team')
+
     def test_time_in_the_open_row_stands_clear_of_the_edge_of_its_fill(self):
         self.seed_inbox(start_editing=False, open_editor=False)
         js = """(()=>{const row=document.querySelector('.tm-person.tm-selected'),fill=getComputedStyle(row,'::before'),b=row.getBoundingClientRect();
