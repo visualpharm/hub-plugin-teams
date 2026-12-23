@@ -1356,7 +1356,7 @@ function conversationSources(messages) {
     const place = String(m.where || "").trim();
     if (place && place !== source) sources.get(source).add(place);
   }
-  return [...sources].map(([source,places]) => [source,...places].join(" · ")).join(" · ");
+  return [...sources].map(([source,places]) => [source,...places].join(", ")).join(", ");
 }
 const reads = localReadState(hubName, m=>JSON.stringify([pinKey(m),m.id]), seen);
 const providerReads = providerReadState(hubName);
@@ -2481,7 +2481,7 @@ function sharedReply(m, st) {
         st.toLine.replaceChildren(el("b", "tm-to-name", title));
         st.toLine.title = title;
       } else {
-        st.toLine.replaceChildren(el("span", "tm-to-label", T("Кому", "To")), " ", el("b", "tm-to-name", name), el("span", "tm-to-channel", ` · ${channel}`));
+        st.toLine.replaceChildren(el("span", "tm-to-label", T("Кому", "To")), " ", el("b", "tm-to-name", name), el("span", "tm-to-channel", `, ${channel}`));
         st.toLine.title = `${T("Кому", "To")} ${name} · ${channel}`;
       }
     }

@@ -1357,7 +1357,7 @@ class InboxWebAcceptance(PageInChrome):
                    'where':'Releases','text':'Synthetic group-c','reply':True,'at':'2099-01-03T12:00:00'})
         self.assertTrue(self.page({'until':"document.querySelectorAll('.tm-detail .tm-line').length===4"})[-1]['until'])
         self.assertEqual(self.page({'eval':names})[-1]['eval'],['group-a','group-c'])
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-conversation-source').textContent"})[-1]['eval'],'Teams · Design · Personal · Releases')
+        self.assertEqual(self.page({'eval':"document.querySelector('.tm-conversation-source').textContent"})[-1]['eval'],'Teams, Design, Personal, Releases')
         self.queued_history('group-c')
         self.feed({'kind':'thread','id':'group-c','part':0,'of':1,'more':False,'items':[
             {'id':'h-direct','src':'dm','from':'History direct','text':'Earlier direct message','at':'2020-01-01T12:00:00'},
@@ -1371,6 +1371,45 @@ class InboxWebAcceptance(PageInChrome):
         self.assertEqual(self.page({'eval':"[...document.querySelectorAll('.tm-list .tm-header-source')].filter(n=>n.checkVisibility()).length"})[-1]['eval'],0)
         self.assertEqual(self.non_history_actions(),[])
 
+    def test_name_leads_and_channel_and_time_are_smaller_and_gray(self):
+        """Header, "To" line, list and captions, both appearances and themes: the person first, all about them smaller."""
+        self.seed_inbox(start_editing=False, open_editor=False)
+        at = datetime.now(timezone.utc).isoformat()
+        self.feed({'kind':'msg','id':'order-b','contact':'synthetic/order','src':'whatsapp','from':'Sample person','where':'Second line','text':'Sample letter','reply':True,'at':at})
+        js = """(()=>{const px=n=>{const c=getComputedStyle(n);return {size:parseFloat(c.fontSize),weight:+c.fontWeight,color:c.color}};
+          const lum=c=>{const v=c.match(/[\\d.]+/g).slice(0,3).map(x=>(x/=255)<=.03928?x/12.92:((x+.055)/1.055)**2.4);return .2126*v[0]+.7152*v[1]+.0722*v[2]};
+          const ratio=n=>{let b=n,bg;do{bg=getComputedStyle(b).backgroundColor;b=b.parentElement}while(b&&/, 0\\)$/.test(bg));const x=[lum(getComputedStyle(n).color),lum(bg)].sort((a,b)=>b-a);return (x[0]+.05)/(x[1]+.05)};
+          const q=s=>[...document.querySelectorAll(s)].find(n=>n.checkVisibility());
+          const name=q('.tm-detail .tm-head .tm-from'),source=q('.tm-detail .tm-header-source'),row=q('.tm-person:not(.tm-selected)');
+          return {name:px(name),source:px(source),ratio:ratio(source),label:source.textContent,to:q('.tm-to-line')?.textContent??null,
+            letter:px(q('.tm-detail .tm-line .tm-text')).size,day:px(q('.tm-detail .tm-divider')).size,overflow:document.documentElement.scrollWidth-innerWidth}})()"""
+        rows = """(()=>[...document.querySelectorAll('.tm-person')].filter(n=>n.checkVisibility()).map(r=>['.tm-from','.tm-age','.tm-text'].map(s=>parseFloat(getComputedStyle(r.querySelector(s)).fontSize))))()"""
+        for look in ('classic', 'clean'):
+            init = "localStorage.setItem('hub.theme'," + json.dumps(json.dumps({"id": "core:" + look})) + ")"
+            for width, theme in ((390,'light'),(390,'dark'),(1440,'light'),(1440,'dark')):
+                with self.subTest(look=look, width=width, theme=theme):
+                    phone = width == 390
+                    got = self.page({'viewport':{'width':width,'height':900}},{'go':'about:blank'},{'media':theme},{'go':f'http://127.0.0.1:{self.port}/#/x/inbox','init':init},
+                        {'until':f"document.documentElement.classList.contains('th-clean')==={json.dumps(look=='clean')} && document.querySelectorAll('.tm-person').length===2",'ms':15000},{'eval':rows},
+                        {'eval':"[...document.querySelectorAll('.tm-person')].find(n=>n.textContent.includes('Sample person')).click();true"},
+                        {'until':"[...document.querySelectorAll('.tm-detail .tm-line .tm-text')].some(n=>n.checkVisibility())"},{'eval':js})
+                    self.assertTrue(got[4]['until'],got)
+                    for name, age, text in got[5]['eval']:
+                        self.assertEqual((name, age, text), (17,15,15) if phone else (15,13,13))
+                    page = got[-1]['eval']
+                    self.assertEqual((page['name']['size'],page['name']['weight']),(17 if phone else 16,600),page)
+                    self.assertEqual(page['source']['size'],15 if phone else 13,page)
+                    self.assertNotEqual(page['source']['color'],page['name']['color'],page)
+                    self.assertGreaterEqual(page['ratio'],4.5,page)
+                    self.assertEqual(page['label'],'WhatsApp, Second line')
+                    if page['to'] is not None: self.assertTrue(page['to'].endswith('Sample person, WhatsApp'),page)
+                    self.assertLess(page['day'],page['letter'],page)
+                    self.assertEqual(page['overflow'],0,page)
+                    if os.environ.get('HUB_TEST_INBOX_SHOTS'):
+                        out = Path(os.environ['HUB_TEST_INBOX_SHOTS']); out.mkdir(parents=True, exist_ok=True)
+                        self.page({'shot':str(out/f'{look}-{theme}-{width}.png'),'width':width,'height':900})
+                        if phone: self.page({'eval':"document.querySelector('.tm-close-conversation').click();true"},{'shot':str(out/f'{look}-{theme}-{width}-list.png'),'width':width,'height':900})
+
     def test_desktop_conversation_keeps_source_beside_name_without_phone_duplication(self):
         self.seed_inbox(start_editing=False)
         self.feed({'kind':'msg','id':'source-a','contact':'synthetic-account/conversation-a','src':'dm','from':'Review colleague',
@@ -1380,7 +1419,7 @@ class InboxWebAcceptance(PageInChrome):
             self.page({'viewport':{'width':width,'height':874}},{'sleep':100})
             got=self.page({'eval':"(()=>{const root=document.querySelector('.tm-container'),head=document.querySelector('.tm-thread > .tm-head'),name=head.querySelector('.tm-from'),source=head.querySelector('.tm-header-source'),history=document.querySelector('.tm-conversation-source'),r=n=>n?.getBoundingClientRect();return {narrow:root.classList.contains('tm-narrow'),header:!!source&&source.checkVisibility(),history:history.checkVisibility(),label:source?.textContent,nameAlign:getComputedStyle(name).textAlign,after:!!source&&r(source).left>=r(name).right,overflow:document.documentElement.scrollWidth-innerWidth,hit:[...head.querySelectorAll('summary,button,a')].filter(n=>n.checkVisibility()).every(n=>{const b=r(n);return n.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))})}})()"})[-1]['eval']
             self.assertTrue(got['header'],(width,got));self.assertFalse(got['history'],(width,got))   # the source sits under/beside the name at every width, never twice
-            self.assertEqual(got.get('label'),'Teams · Design account');self.assertEqual(got['overflow'],0);self.assertTrue(got['hit'],got)
+            self.assertEqual(got.get('label'),'Teams, Design account');self.assertEqual(got['overflow'],0);self.assertTrue(got['hit'],got)
             if not got['narrow']:
                 self.assertEqual(got['nameAlign'],'left');self.assertTrue(got['after'],got)
         self.assertEqual(self.non_history_actions(),[])
@@ -1957,7 +1996,7 @@ class InboxWebAcceptance(PageInChrome):
         self.feed({'kind':'msg','id':'source-a','contact':'synthetic-account/conversation-a','src':'dm','from':'Review colleague',
                    'where':'Личка','text':'Updated source context','reply':True,'at':datetime.now(timezone.utc).isoformat()})
         self.page({'until':"document.querySelector('.tm-history').textContent.includes('Updated source context')"})
-        self.assertEqual(self.page({'eval':"document.querySelector('.tm-conversation-source').textContent"})[-1]['eval'],'Teams · Личка')
+        self.assertEqual(self.page({'eval':"document.querySelector('.tm-conversation-source').textContent"})[-1]['eval'],'Teams, Личка')
         self.open_external_source('telegram')
         self.feed({'kind':'msg','id':'external-telegram','contact':'synthetic/telegram','src':'telegram','from':'Synthetic telegram',
                    'where':'Telegram','text':'Updated Telegram context','reply':True,'at':datetime.now(timezone.utc).isoformat()})

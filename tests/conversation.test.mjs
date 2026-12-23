@@ -23,12 +23,12 @@ console.log('Inbox grouping preserves exact conversations despite repeated displ
 assert.equal(ctx.t.pinKey({src:'channel',contact:'teams/thread',id:'1'}),ctx.t.pinKey({src:'mention',contact:'teams/thread',id:'2'}));
 assert.notEqual(ctx.t.pinKey({src:'telegram',contact:'same',id:'1'}),ctx.t.pinKey({src:'email',contact:'same',id:'2'}));
 for (const [src,where,expected] of [
-  ['dm','Личка','Teams · Личка'],['mention','Команда › Релиз','Teams · Команда › Релиз'],
-  ['channel','','Teams'],['telegram','Telegram','Telegram'],['whatsapp','Mint','WhatsApp · Mint'],
+  ['dm','Личка','Teams, Личка'],['mention','Команда › Релиз','Teams, Команда › Релиз'],
+  ['channel','','Teams'],['telegram','Telegram','Telegram'],['whatsapp','Mint','WhatsApp, Mint'],
   ['email','Почта','Почта'],['telegram','   ','Telegram'],
 ]) assert.equal(ctx.t.conversationSource({src,where}),expected,'Source context must not repeat the provider or add an extra category');
-assert.equal(ctx.t.conversationSources([{src:'dm'},{src:'mention',where:' Design '},{src:'channel',where:'Design'},{src:'dm',where:'Personal'}]),'Teams · Design · Personal');
-assert.equal(ctx.t.conversationSources([{src:'dm',where:'Design · Team'},{src:'telegram',where:'Design · Team'}]),'Teams · Design · Team · Telegram · Design · Team','Keep full context and provider ownership');
+assert.equal(ctx.t.conversationSources([{src:'dm'},{src:'mention',where:' Design '},{src:'channel',where:'Design'},{src:'dm',where:'Personal'}]),'Teams, Design, Personal');
+assert.equal(ctx.t.conversationSources([{src:'dm',where:'Design · Team'},{src:'telegram',where:'Design · Team'}]),'Teams, Design · Team, Telegram, Design · Team','Keep full context and provider ownership');
 assert.equal(ctx.t.conversationSources([]),'');
 
 for (const [name,clean] of [

@@ -218,7 +218,7 @@
 .tm-conversation-search .btn { width: 44px; height: 44px; padding: 10px; flex: none; }
 .tm-conversation-search .btn .icon { width: 20px; height: 20px; }
 .tm-src, .tm-count { padding: 0; background: transparent; color: var(--foreground); border-radius: 0; }
-.tm-head :is(.ago,.tm-age), .tm-where, .tm-src, .tm-count, .tm-draft-by, .tm-note, .tm-hint { font-size: var(--text-base); }
+.tm-src, .tm-count { font-size: var(--text-base); }
 .tm-team legend { text-transform: none; letter-spacing: normal; font-size: var(--text-base); }
 .tm .btn.small, .tm .seg button, .tm-find, .tm-chan { min-height: var(--control-size, 44px); font-size: var(--text-base); }
 .tm-detail { position: relative; display: flex; min-width: 0; min-height: 0; padding: var(--space-4); }
@@ -902,3 +902,11 @@ main:has(.tm-container.tm-narrow .tm-detail-open) > .view-nav { display: none; }
 @media (min-width: 761px) {
   .topbar:has(> .view-toolbar > :is(.tm-quick-trigger, .tm-conversation-search)) { box-sizing: border-box; min-height: 56px; }
 }
+
+/* One order of sizes: the person is the largest, everything about them (channel, time, day, delivery) is smaller and gray.
+   The name takes the size of the To-do title itself: in Clean it sits in a menu button and inherited the button's 12. */
+.tm-container { --tm-second: 13px; }
+.tm-container.tm-narrow { --tm-second: 15px; }
+.tm-detail .tm-head .tm-from { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--foreground); }
+.tm-narrow .tm-detail .tm-head .tm-from { font-size: 17px; }
+.tm-head :is(.ago, .tm-age, .tm-header-source), .tm-where, .tm-draft-by, .tm-note, .tm-hint, .tm-detail .tm-divider, .tm .tm-history-top { font-size: var(--tm-second); }
